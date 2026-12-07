@@ -37,8 +37,9 @@ const isPrivateHost = (hostname: string) => {
 };
 
 /**
- * Ensures any WebP buffer is converted to PNG only if sharp is loadable on this runtime;
- * otherwise returns null so next/og (which natively accepts PNG/JPEG/GIF/SVG) never fails.
+ * Validates that an image buffer is a format natively supported by next/og (PNG, JPEG, GIF, SVG).
+ * Intentionally avoids importing root `sharp` so it never triggers native binary failures on Vercel
+ * or libvips ABI collisions with Next.js's internal `next/og` renderer.
  */
 async function normalizeAssetForOg(
   buf: Buffer,
@@ -50,22 +51,6 @@ async function normalizeAssetForOg(
   if (!info || info.width < minDim || info.height < minDim) return null;
 
   if (info.mimeType === "image/webp") {
-    try {
-      const sharpMod = (await import("sharp")).default;
-      const converted = await sharpMod(buf).png().toBuffer();
-      const pngInfo = detectImageBufferInfo(converted);
-      if (pngInfo && pngInfo.width >= minDim && pngInfo.height >= minDim) {
-        return {
-          buffer: converted,
-          mimeType: pngInfo.mimeType,
-          width: pngInfo.width,
-          height: pngInfo.height,
-        };
-      }
-    } catch {
-      // sharp unavailable on this serverless runtime; skip WebP cleanly
-      return null;
-    }
     return null;
   }
 
@@ -81,7 +66,8 @@ async function fetchImageAssetSafely(
   url: string,
   minDim = 32,
   depth = 0,
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  allowHtmlLogoDiscovery = true
 ): Promise<ResolvedImageAsset | null> {
   try {
     const parsed = new URL(url);
@@ -101,9 +87,9 @@ async function fetchImageAssetSafely(
 
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
 
-    // If the URL points to an HTML page (depth 0 only), discover official publisher logo
+    // If the URL points to an HTML page (depth 0 only), optionally discover official publisher logo
     if (contentType.includes("text/html")) {
-      if (depth >= 1) return null;
+      if (!allowHtmlLogoDiscovery || depth >= 1) return null;
 
       const html = await res.text();
       const jsonLdLogoCandidates: string[] = [];
@@ -150,7 +136,7 @@ async function fetchImageAssetSafely(
       for (const relHref of Array.from(new Set(candidateMatches)).slice(0, 5)) {
         try {
           const absUrl = new URL(relHref, parsed.origin).toString();
-          const extracted = await fetchImageAssetSafely(absUrl, minDim, depth + 1, 6000);
+          const extracted = await fetchImageAssetSafely(absUrl, minDim, depth + 1, 6000, false);
           if (extracted) return extracted;
         } catch {
           // try next candidate
@@ -167,24 +153,24 @@ async function fetchImageAssetSafely(
 }
 
 /**
- * Resolves a collaborator publisher's logo from:
- * 1) Uploaded MongoDB ImageFile (/api/images/<id>)
- * 2) Same-origin public asset path (/...)
+ * Shared image asset resolver supporting:
+ * 1) Uploaded MongoDB ImageFile (/api/images/<24-hex-id>)
+ * 2) Same-origin public asset path (/...) via HTTP (no fs NFT tracing)
  * 3) Base64 data URI
- * 4) Direct image URL or publisher webpage URL
- * 5) Auto-lookup from COMPANY_LINK_RULES or sourceUrl (JSON-LD / icons / high-res favicon)
+ * 4) Direct remote HTTP(S) image URL
  */
-async function resolveCollaboratorLogo(params: {
-  collaboratorLogo?: string;
-  collaboratorName?: string;
-  sourceUrl?: string;
-  requestOrigin?: string;
-}): Promise<ResolvedImageAsset | null> {
-  const rawLogo = (params.collaboratorLogo || "").trim();
-  const collabName = (params.collaboratorName || "").trim();
+async function resolveDirectImageAsset(params: {
+    rawInput?: string;
+    requestOrigin?: string;
+    minDim?: number;
+    allowHtmlLogoDiscovery?: boolean;
+  }): Promise<ResolvedImageAsset | null> {
+  const raw = (params.rawInput || "").trim();
+  if (!raw) return null;
+  const minDim = params.minDim ?? 24;
 
   // 1. MongoDB stored image (/api/images/<24-hex-id>)
-  const apiImgMatch = rawLogo.match(/^\/api\/images\/([a-f0-9]{24})/i);
+  const apiImgMatch = raw.match(/^\/api\/images\/([a-f0-9]{24})/i);
   if (apiImgMatch) {
     try {
       await dbConnect();
@@ -197,7 +183,7 @@ async function resolveCollaboratorLogo(params: {
           : rawData?.buffer && typeof rawData?.position === "number"
             ? Buffer.from(rawData.buffer.subarray(0, rawData.position))
             : Buffer.from(rawData);
-        const asset = await normalizeAssetForOg(buf, 24);
+        const asset = await normalizeAssetForOg(buf, minDim);
         if (asset) return asset;
       }
     } catch {
@@ -206,292 +192,364 @@ async function resolveCollaboratorLogo(params: {
   }
 
   // 2. Same-origin public asset path (/...) fetched via HTTP (no fs NFT tracing)
-  if (rawLogo.startsWith("/") && !rawLogo.startsWith("//") && !rawLogo.includes("..")) {
-    const baseOrigin = params.requestOrigin || "https://www.amaconnect.in";
-    try {
-      const assetUrl = new URL(rawLogo, baseOrigin);
-      if (assetUrl.origin === new URL(baseOrigin).origin) {
-        const res = await fetch(assetUrl.toString(), {
-          signal: AbortSignal.timeout(6000),
-          redirect: "error",
-        });
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          const asset = await normalizeAssetForOg(buf, 24);
-          if (asset) return asset;
+    if (raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("..")) {
+      const baseOrigin = params.requestOrigin || "https://www.amaconnect.in";
+      try {
+        const assetUrl = new URL(raw, baseOrigin);
+        if (assetUrl.origin === new URL(baseOrigin).origin) {
+          const res = await fetch(assetUrl.toString(), {
+            signal: AbortSignal.timeout(7000),
+            redirect: "error",
+          });
+          if (res.ok) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            const asset = await normalizeAssetForOg(buf, minDim);
+            if (asset) return asset;
+          }
+        }
+      } catch {
+        // fall through cleanly
+      }
+    }
+
+    // 3. Base64 data URI
+      if (raw.startsWith("data:image/")) {
+        const parts = raw.split(",");
+        if (parts.length === 2) {
+          try {
+            const buf = Buffer.from(parts[1], "base64");
+            const asset = await normalizeAssetForOg(buf, minDim);
+            if (asset) return asset;
+          } catch {
+            return null;
+          }
         }
       }
-    } catch {
-      // fall through cleanly
-    }
-  }
 
-  // 3. Base64 data URI
-  if (rawLogo.startsWith("data:image/")) {
-    const parts = rawLogo.split(",");
-    if (parts.length === 2) {
-      try {
-        const buf = Buffer.from(parts[1], "base64");
-        const asset = await normalizeAssetForOg(buf, 24);
-        if (asset) return asset;
-      } catch {
+        // 4. Direct remote URL
+        if (/^https?:\/\//i.test(raw)) {
+          const fetched = await fetchImageAssetSafely(
+            raw,
+            Math.max(minDim, 32),
+            0,
+            8000,
+            Boolean(params.allowHtmlLogoDiscovery)
+          );
+          if (fetched) return fetched;
+        }
+
         return null;
       }
-    }
-  }
 
-  // 4. Direct remote URL (image or publisher webpage)
-  if (/^https?:\/\//i.test(rawLogo)) {
-    const fetched = await fetchImageAssetSafely(rawLogo, 32, 0, 7000);
-    if (fetched) return fetched;
-  }
+      /**
+       * Resolves a collaborator publisher's logo from direct upload/URL or auto-discovery
+       * via COMPANY_LINK_RULES / sourceUrl (JSON-LD -> icons -> high-res favicon).
+       */
+      async function resolveCollaboratorLogo(params: {
+        collaboratorLogo?: string;
+        collaboratorName?: string;
+        sourceUrl?: string;
+        requestOrigin?: string;
+      }): Promise<ResolvedImageAsset | null> {
+        const direct = await resolveDirectImageAsset({
+          rawInput: params.collaboratorLogo,
+          requestOrigin: params.requestOrigin,
+          minDim: 24,
+          allowHtmlLogoDiscovery: true,
+        });
+        if (direct) return direct;
 
-  // 5. Auto-discover from known publisher/company registry or sourceUrl
-  let domainUrl = "";
-  if (collabName) {
-    const matchedRule = COMPANY_LINK_RULES.find(
-      (r) =>
-        r.name.toLowerCase() === collabName.toLowerCase() ||
-        r.pattern.test(collabName)
-    );
-    if (matchedRule) {
-      domainUrl = matchedRule.url;
-    }
-  }
-  if (!domainUrl && params.sourceUrl && /^https?:\/\//i.test(params.sourceUrl)) {
-    domainUrl = params.sourceUrl;
-  }
-
-  if (domainUrl) {
-    try {
-      const hostname = new URL(domainUrl).hostname;
-      const fromPage = await fetchImageAssetSafely(domainUrl, 48, 0, 6000);
-      if (fromPage) return fromPage;
-
-      const origin = new URL(domainUrl).origin;
-      if (origin !== domainUrl) {
-        const fromSite = await fetchImageAssetSafely(origin, 48, 0, 6000);
-        if (fromSite) return fromSite;
-      }
-
-      const fromFavicon = await fetchImageAssetSafely(
-        `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=256`,
-        48,
-        1,
-        5000
-      );
-      if (fromFavicon) return fromFavicon;
-    } catch {
-      // fall through cleanly to monogram badge in composer
-    }
-  }
-
-  return null;
-}
-
-function buildTopicIllustrationPrompt(params: {
-  title: string;
-  description?: string;
-  category?: string;
-  customVisualPrompt?: string;
-}): string {
-  const topicContext = [
-    params.title && `News topic: "${params.title}"`,
-    params.description && `Context: "${params.description.slice(0, 260)}"`,
-    params.category && `Legal domain: ${params.category}`,
-    params.customVisualPrompt && `Visual direction: ${params.customVisualPrompt}`,
-  ]
-    .filter(Boolean)
-    .join(". ");
-
-  return [
-    `Clean modern editorial legal illustration strictly representing this exact topic: ${topicContext}.`,
-    `Style: Crisp flat-shaded editorial vector art on a soft warm ivory/cream background (#FAF6EE).`,
-    `Color palette MUST strictly use Dark Mocha Brown (#30261C), Regal Ochre Gold (#C9A227 / #D4AF37), warm amber, terracotta, and ivory highlights. NO harsh neon blue colors.`,
-    `Composition: Single cohesive, centered symbolic visual metaphor strictly matched to the exact news topic with generous clean ivory breathing margin around all four edges so NO part of the subject is ever cropped or cut off.`,
-    `CRITICAL HARD NEGATIVE RULES: STRICTLY NO TEXT, NO WORDS, NO LETTERS, NO NUMBERS, NO TYPOGRAPHY, NO HEADLINES, NO LOGOS, NO WATERMARKS, NO SIGNATURES, NO "AMA LEGAL SOLUTIONS" ANYWHERE IN THE ARTWORK. Pure visual illustration only.`,
-  ].join(" ");
-}
-
-async function generateTopicIllustration(
-  prompt: string,
-  apiKey?: string
-): Promise<{ asset: ResolvedImageAsset | null; isFallback: boolean; warning?: string }> {
-  // 1. Primary: OpenAI gpt-image-2 (1024x1024 exact 1:1 square for zero-crop framing)
-  if (apiKey) {
-    try {
-      console.log(
-        `[News Image Generator] Requesting gpt-image-2 topic illustration: "${prompt.slice(0, 120)}..."`
-      );
-      const openAiResponse = await fetch("https://api.openai.com/v1/images/generations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: "gpt-image-2",
-          prompt,
-          n: 1,
-          size: "1024x1024",
-        }),
-        signal: AbortSignal.timeout(55000),
-      });
-
-      const data = await openAiResponse.json().catch(() => ({}));
-
-      if (openAiResponse.ok) {
-        const firstItem = data.data?.[0];
-        if (firstItem?.b64_json) {
-          const asset = await normalizeAssetForOg(
-            Buffer.from(firstItem.b64_json, "base64"),
-            128
+        const collabName = (params.collaboratorName || "").trim();
+        let domainUrl = "";
+        if (collabName) {
+          const matchedRule = COMPANY_LINK_RULES.find(
+            (r) =>
+              r.name.toLowerCase() === collabName.toLowerCase() ||
+              r.pattern.test(collabName)
           );
-          if (asset) {
-            return { asset, isFallback: false };
+          if (matchedRule) {
+            domainUrl = matchedRule.url;
           }
         }
-        if (firstItem?.url) {
-          const downloaded = await fetchImageAssetSafely(firstItem.url, 128, 1, 15000);
-          if (downloaded) {
-            return { asset: downloaded, isFallback: false };
+        if (!domainUrl && params.sourceUrl && /^https?:\/\//i.test(params.sourceUrl)) {
+          domainUrl = params.sourceUrl;
+        }
+
+        if (domainUrl) {
+          try {
+            const hostname = new URL(domainUrl).hostname;
+            const fromPage = await fetchImageAssetSafely(domainUrl, 48, 0, 6000, true);
+            if (fromPage) return fromPage;
+
+            const origin = new URL(domainUrl).origin;
+            if (origin !== domainUrl) {
+              const fromSite = await fetchImageAssetSafely(origin, 48, 0, 6000, true);
+              if (fromSite) return fromSite;
+            }
+
+            const fromFavicon = await fetchImageAssetSafely(
+              `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=256`,
+              48,
+              1,
+        5000,
+              false
+            );
+            if (fromFavicon) return fromFavicon;
+          } catch {
+            // fall through cleanly to monogram badge in composer
           }
         }
-      } else {
-        console.warn(
-          `[News Image Generator] gpt-image-2 notice: ${data.error?.message || openAiResponse.status}`
-        );
+
+        return null;
       }
-    } catch (err: any) {
-      console.warn("[News Image Generator] OpenAI illustration error:", err?.message || err);
-    }
-  }
 
-  // 2. Fallback: Pollinations.ai clean text-free illustration
-  try {
-    const shortPrompt = encodeURIComponent(
-      `clean modern editorial vector illustration with zero text and zero logos, warm ivory mocha brown and ochre gold palette, centered subject, representing: ${prompt.slice(0, 220)}`
-    );
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${shortPrompt}?width=1024&height=1024&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
-    const fallbackAsset = await fetchImageAssetSafely(pollinationsUrl, 128, 1, 15000);
-    if (fallbackAsset) {
-      return {
-        asset: fallbackAsset,
-        isFallback: true,
-        warning: "Used fallback illustration engine with exact AMA Connect poster layout.",
-      };
-    }
-  } catch (err: any) {
-    console.warn("[News Image Generator] Pollinations fallback error:", err?.message || err);
-  }
+      function buildTopicIllustrationPrompt(params: {
+        title: string;
+        description?: string;
+        category?: string;
+        customVisualPrompt?: string;
+      }): string {
+        const topicContext = [
+          params.title && `News topic: "${params.title}"`,
+          params.description && `Context: "${params.description.slice(0, 260)}"`,
+          params.category && `Domain: ${params.category}`,
+          params.customVisualPrompt && `Visual direction: ${params.customVisualPrompt}`,
+        ]
+          .filter(Boolean)
+          .join(". ");
 
-  // 3. Guaranteed clean vector fallback inside composeNewsPoster
-  return {
-    asset: null,
-    isFallback: true,
-    warning: "Used clean AMA Connect vector emblem with exact headline and branding.",
-  };
-}
+        return [
+          `Clean modern editorial news illustration strictly representing this exact topic: ${topicContext}.`,
+          `Style: Crisp flat-shaded editorial vector art on a soft warm ivory/cream background (#FAF6EE).`,
+          `Color palette MUST strictly use Dark Mocha Brown (#30261C), Regal Ochre Gold (#C9A227 / #D4AF37), warm amber, terracotta, and ivory highlights. NO harsh neon blue colors.`,
+          `Composition: Single cohesive, centered symbolic visual metaphor strictly matched to the exact news topic with generous clean ivory breathing margin around all four edges so NO part of the subject is ever cropped or cut off.`,
+          `CRITICAL HARD NEGATIVE RULES: STRICTLY NO TEXT, NO WORDS, NO LETTERS, NO NUMBERS, NO TYPOGRAPHY, NO HEADLINES, NO LOGOS, NO WATERMARKS, NO SIGNATURES, NO "AMA LEGAL SOLUTIONS" ANYWHERE IN THE ARTWORK. Pure visual illustration only.`,
+        ].join(" ");
+      }
 
-export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions);
-  if (!session || session.user?.email !== process.env.ADMIN_EMAIL) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+      async function generateTopicIllustration(
+        prompt: string,
+        apiKey?: string
+      ): Promise<{ asset: ResolvedImageAsset | null; isFallback: boolean; warning?: string }> {
+        // 1. Primary: OpenAI gpt-image-2 (1024x1024 exact 1:1 square for zero-crop framing)
+        if (apiKey) {
+          try {
+            console.log(
+              `[News Image Generator] Requesting gpt-image-2 topic illustration: "${prompt.slice(0, 120)}..."`
+            );
+            const openAiResponse = await fetch("https://api.openai.com/v1/images/generations", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                model: "gpt-image-2",
+                prompt,
+                n: 1,
+                size: "1024x1024",
+              }),
+              signal: AbortSignal.timeout(55000),
+            });
 
-  const apiKey = process.env.HELLO_DROP_CHOO || process.env.OPENAI_API_KEY;
+            const data = await openAiResponse.json().catch(() => ({}));
 
-  try {
-    const body = await req.json().catch(() => ({}));
-    const title = typeof body.title === "string" ? body.title.trim() : "";
-    const description = typeof body.description === "string" ? body.description.trim() : "";
-    const category =
-      typeof body.category === "string" && body.category.trim()
-        ? body.category.trim()
-        : "Legal Updates";
-    const customVisualPrompt =
-      typeof body.customVisualPrompt === "string" ? body.customVisualPrompt.trim() : "";
+            if (openAiResponse.ok) {
+              const firstItem = data.data?.[0];
+              if (firstItem?.b64_json) {
+                const asset = await normalizeAssetForOg(
+                  Buffer.from(firstItem.b64_json, "base64"),
+                  128
+                );
+                if (asset) {
+                  return { asset, isFallback: false };
+                }
+              }
+              if (firstItem?.url) {
+                const downloaded = await fetchImageAssetSafely(firstItem.url, 128, 1, 15000, false);
+                if (downloaded) {
+                  return { asset: downloaded, isFallback: false };
+                }
+              }
+            } else {
+              console.warn(
+                `[News Image Generator] gpt-image-2 notice: ${data.error?.message || openAiResponse.status}`
+              );
+            }
+          } catch (err: any) {
+            console.warn("[News Image Generator] OpenAI illustration error:", err?.message || err);
+          }
+        }
 
-    const isCollaboration = Boolean(body.isCollaboration);
-    const collaboratorName =
-      typeof body.collaboratorName === "string" ? body.collaboratorName.trim() : "";
-    const collaboratorLogo =
-      typeof body.collaboratorLogo === "string" ? body.collaboratorLogo.trim() : "";
-    const sourceUrl =
-      typeof body.sourceUrl === "string" ? body.sourceUrl.trim() : "";
+        // 2. Fallback: Pollinations.ai clean text-free illustration
+        try {
+          const shortPrompt = encodeURIComponent(
+            `clean modern editorial vector illustration with zero text and zero logos, warm ivory mocha brown and ochre gold palette, centered subject, representing: ${prompt.slice(0, 220)}`
+          );
+          const pollinationsUrl = `https://image.pollinations.ai/prompt/${shortPrompt}?width=1024&height=1024&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
+          const fallbackAsset = await fetchImageAssetSafely(pollinationsUrl, 128, 1, 15000, false);
+          if (fallbackAsset) {
+            return {
+              asset: fallbackAsset,
+              isFallback: true,
+              warning: "Used fallback illustration engine with exact AMA Connect poster layout.",
+            };
+          }
+        } catch (err: any) {
+          console.warn("[News Image Generator] Pollinations fallback error:", err?.message || err);
+        }
 
-    if (!title) {
-      return NextResponse.json(
-        { error: "Please enter or generate the news Headline (Title) before generating the news image." },
-        { status: 400 }
-      );
-    }
+        // 3. Guaranteed clean vector fallback inside composeNewsPoster
+        return {
+          asset: null,
+          isFallback: true,
+          warning: "Used clean AMA Connect vector emblem with exact headline and branding.",
+        };
+      }
 
-    if (isCollaboration && !collaboratorName) {
-      return NextResponse.json(
-        { error: "Please enter the Collaborator Publisher Name when Collaboration mode is enabled." },
-        { status: 400 }
-      );
-    }
+      export async function POST(req: NextRequest) {
+        const session = await getServerSession(authOptions);
+        if (!session || session.user?.email !== process.env.ADMIN_EMAIL) {
+          return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
 
-    const illustrationPrompt = buildTopicIllustrationPrompt({
-      title,
-      description,
-      category,
-      customVisualPrompt,
-    });
+        const apiKey = process.env.HELLO_DROP_CHOO || process.env.OPENAI_API_KEY;
 
-    // Run topic illustration generation & collaborator logo resolution in parallel
-    const [illustrationResult, collaboratorLogoAsset] = await Promise.all([
-      generateTopicIllustration(illustrationPrompt, apiKey),
-      isCollaboration
-        ? resolveCollaboratorLogo({
-            collaboratorLogo,
-            collaboratorName,
-            sourceUrl,
-            requestOrigin: req.nextUrl.origin,
-          })
-        : Promise.resolve(null),
-    ]);
+        try {
+          const body = await req.json().catch(() => ({}));
+          const title = typeof body.title === "string" ? body.title.trim() : "";
+          const description = typeof body.description === "string" ? body.description.trim() : "";
+          const category =
+            typeof body.category === "string" && body.category.trim()
+              ? body.category.trim()
+              : "Legal Updates";
+          const customVisualPrompt =
+            typeof body.customVisualPrompt === "string" ? body.customVisualPrompt.trim() : "";
 
-    // Deterministically composite the 1200x675 clean light/ivory editorial poster card via next/og
-    const poster = await composeNewsPoster({
-      headline: title,
-      category,
-      illustrationBuffer: illustrationResult.asset?.buffer ?? null,
-      illustrationMimeType: illustrationResult.asset?.mimeType,
-      isCollaboration,
-      collaboratorName,
-      collaboratorLogoBuffer: collaboratorLogoAsset?.buffer ?? null,
-      collaboratorLogoMimeType: collaboratorLogoAsset?.mimeType,
-      collaboratorLogoWidth: collaboratorLogoAsset?.width,
-      collaboratorLogoHeight: collaboratorLogoAsset?.height,
-    });
+          const baseImage = typeof body.baseImage === "string" ? body.baseImage.trim() : "";
+          const isCollaboration = Boolean(body.isCollaboration);
+          const collaboratorName =
+            typeof body.collaboratorName === "string" ? body.collaboratorName.trim() : "";
+          const collaboratorLogo =
+            typeof body.collaboratorLogo === "string" ? body.collaboratorLogo.trim() : "";
+          const sourceUrl =
+            typeof body.sourceUrl === "string" ? body.sourceUrl.trim() : "";
 
-    // Save permanently to MongoDB ImageFile collection
-    await dbConnect();
-    const savedImage = await new ImageFile({
-      filename: `news-poster-${Date.now()}.png`,
-      contentType: poster.contentType,
-      data: poster.buffer,
-      created: new Date(),
-    }).save();
+          if (!title) {
+            return NextResponse.json(
+              { error: "Please enter or generate the news Headline (Title) before generating the news image." },
+              { status: 400 }
+            );
+          }
 
-    return NextResponse.json({
-      success: true,
-      imageUrl: `/api/images/${savedImage._id}`,
-      width: poster.width,
-      height: poster.height,
-      isCollaboration,
-      collaboratorLogoResolved: Boolean(collaboratorLogoAsset),
-      isFallback: illustrationResult.isFallback,
-      warning: illustrationResult.warning,
-    });
-  } catch (error: any) {
-    console.error("[News Image Generator] Error:", error);
-    return NextResponse.json(
-      { error: error.message || "Failed to generate news image" },
-      { status: 500 }
-    );
-  }
-}
+            if (isCollaboration && !collaboratorName && !collaboratorLogo) {
+              return NextResponse.json(
+                {
+                  error:
+                    "Please upload/paste a Collaborator Logo or enter the Publisher Name when Collaboration mode is enabled.",
+                },
+                { status: 400 }
+              );
+            }
+
+            const effectiveCollaboration = Boolean(
+              isCollaboration && (collaboratorName || collaboratorLogo)
+            );
+
+    // Step 1: Resolve optional admin base photo & collaborator logo in parallel
+    const [baseImageAsset, collaboratorLogoAsset] = await Promise.all([
+                baseImage
+                  ? resolveDirectImageAsset({
+                    rawInput: baseImage,
+                    requestOrigin: req.nextUrl.origin,
+                    minDim: 64,
+                    allowHtmlLogoDiscovery: false,
+                  })
+                  : Promise.resolve(null),
+                effectiveCollaboration
+                  ? resolveCollaboratorLogo({
+                    collaboratorLogo,
+                    collaboratorName,
+                    sourceUrl,
+                    requestOrigin: req.nextUrl.origin,
+                  })
+                  : Promise.resolve(null),
+              ]);
+
+            const warnings: string[] = [];
+            if (baseImage && !baseImageAsset) {
+              warnings.push(
+                "Provided base photo could not be decoded (please upload PNG/JPEG); generated clean editorial poster instead."
+              );
+            }
+
+            // Step 2: Generate AI topic visual ONLY for Mode 3 (no base photo & no collaborator).
+            // Mode 1 uses the admin's exact photo; Mode 2 renders the clean editorial card (no illustration).
+            let illustrationResult: {
+              asset: ResolvedImageAsset | null;
+              isFallback: boolean;
+              warning?: string;
+            } = { asset: null, isFallback: false };
+
+            const needsTopicIllustration = !baseImageAsset && !effectiveCollaboration;
+            if (needsTopicIllustration) {
+              const illustrationPrompt = buildTopicIllustrationPrompt({
+                title,
+                description,
+                category,
+                customVisualPrompt,
+              });
+              illustrationResult = await generateTopicIllustration(illustrationPrompt, apiKey);
+              if (illustrationResult.warning) {
+                warnings.push(illustrationResult.warning);
+              }
+            }
+
+            // Step 3: Deterministically composite the 1200x675 poster via next/og
+            const poster = await composeNewsPoster({
+              headline: title,
+              subtitle: description,
+              category,
+              baseImageBuffer: baseImageAsset?.buffer ?? null,
+              baseImageMimeType: baseImageAsset?.mimeType,
+              baseImageWidth: baseImageAsset?.width,
+              baseImageHeight: baseImageAsset?.height,
+              illustrationBuffer: illustrationResult.asset?.buffer ?? null,
+              illustrationMimeType: illustrationResult.asset?.mimeType,
+              isCollaboration: effectiveCollaboration,
+              collaboratorName,
+              collaboratorLogoBuffer: collaboratorLogoAsset?.buffer ?? null,
+              collaboratorLogoMimeType: collaboratorLogoAsset?.mimeType,
+              collaboratorLogoWidth: collaboratorLogoAsset?.width,
+              collaboratorLogoHeight: collaboratorLogoAsset?.height,
+            });
+
+            // Step 4: Save permanently to MongoDB ImageFile collection
+            await dbConnect();
+            const savedImage = await new ImageFile({
+              filename: `news-poster-${Date.now()}.png`,
+              contentType: poster.contentType,
+              data: poster.buffer,
+              created: new Date(),
+            }).save();
+
+            return NextResponse.json({
+              success: true,
+              imageUrl: `/api/images/${savedImage._id}`,
+              width: poster.width,
+              height: poster.height,
+              layoutMode: poster.layoutMode,
+              baseImageUsed: Boolean(baseImageAsset),
+              isCollaboration: effectiveCollaboration,
+              collaboratorLogoResolved: Boolean(collaboratorLogoAsset),
+              isFallback: illustrationResult.isFallback,
+              warning: warnings.length > 0 ? warnings.join(" ") : undefined,
+            });
+          } catch (error: any) {
+            console.error("[News Image Generator] Error:", error);
+            return NextResponse.json(
+              { error: error.message || "Failed to generate news image" },
+              { status: 500 }
+            );
+          }
+        }
