@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import sharp from "sharp";
@@ -128,6 +126,7 @@ async function resolveCollaboratorLogoBuffer(params: {
   collaboratorLogo?: string;
   collaboratorName?: string;
   sourceUrl?: string;
+  requestOrigin?: string;
 }): Promise<Buffer | null> {
   const rawLogo = (params.collaboratorLogo || "").trim();
   const collabName = (params.collaboratorName || "").trim();
@@ -149,16 +148,29 @@ async function resolveCollaboratorLogoBuffer(params: {
     }
   }
 
-  // 2. Local public/ file
+  // 2. Local public/ asset path (fetched from same origin so Vercel serverless NFT
+  // does not trace the entire 80MB+ public/ folder into this API function)
   if (rawLogo.startsWith("/") && !rawLogo.startsWith("//") && !rawLogo.includes("..")) {
-    const publicRoot = path.resolve(process.cwd(), "public");
-    const resolved = path.resolve(publicRoot, rawLogo.replace(/^\/+/, ""));
-    if (resolved.startsWith(publicRoot) && fs.existsSync(resolved)) {
-      try {
-        return fs.readFileSync(resolved);
-      } catch {
-        return null;
+    const baseOrigin = params.requestOrigin || "https://www.amaconnect.in";
+    try {
+      const assetUrl = new URL(rawLogo, baseOrigin);
+      if (assetUrl.origin === new URL(baseOrigin).origin) {
+        const res = await fetch(assetUrl.toString(), {
+          signal: AbortSignal.timeout(8000),
+          redirect: "error",
+        });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length >= 100 && buf.length <= 10 * 1024 * 1024) {
+            const meta = await sharp(buf, { density: 300 }).metadata();
+            if (meta.width && meta.height && meta.width >= 32 && meta.height >= 32) {
+              return buf;
+            }
+          }
+        }
       }
+    } catch {
+      // fall through cleanly to other resolution strategies
     }
   }
 
@@ -380,6 +392,7 @@ export async function POST(req: NextRequest) {
             collaboratorLogo,
             collaboratorName,
             sourceUrl,
+            requestOrigin: req.nextUrl.origin,
           })
         : Promise.resolve(null),
     ]);

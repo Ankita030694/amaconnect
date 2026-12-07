@@ -3,6 +3,8 @@ import { FileText, Tv, Shield, ArrowUpRight, HelpCircle, Activity, ClipboardList
 import dbConnect from "@/lib/dbConnect";
 import { Blog, LawyerInterview, Contact, DraftPayment } from "@/lib/models";
 
+export const dynamic = "force-dynamic";
+
 export default async function AuthorityDashboard() {
   let blogsCount = 0;
   let interviewsCount = 0;
