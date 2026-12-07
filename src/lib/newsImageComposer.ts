@@ -133,18 +133,20 @@ export function detectImageBufferInfo(buf: Buffer): DetectedImageInfo | null {
     return { mimeType: "image/webp", width: 256, height: 256 };
   }
 
-  // SVG text check
-  const headStr = buf.subarray(0, Math.min(buf.length, 512)).toString("utf8").trim();
-  if (/^(?:<\?xml[\s\S]*?)?<svg\b/i.test(headStr)) {
-    const wMatch = headStr.match(/\bwidth=["'](\d+(?:\.\d+)?)/i);
-    const hMatch = headStr.match(/\bheight=["'](\d+(?:\.\d+)?)/i);
-    const vbMatch = headStr.match(/\bviewBox=["'][\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)["']/i);
-    const width = Math.round(
-      parseFloat(wMatch?.[1] || vbMatch?.[1] || "200")
-    );
-    const height = Math.round(
-      parseFloat(hMatch?.[1] || vbMatch?.[2] || "200")
-    );
+  // SVG text check (handles BOM, XML declarations, DOCTYPE, and Illustrator comments)
+  const headStr = buf
+    .subarray(0, Math.min(buf.length, 2048))
+    .toString("utf8")
+    .replace(/^\uFEFF/, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim();
+  if (/^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!DOCTYPE[\s\S]*?>\s*)?<svg\b/i.test(headStr)) {
+    const svgTag = headStr.match(/<svg\b[^>]*>/i)?.[0] || "";
+    const wMatch = svgTag.match(/\bwidth=["'](\d+(?:\.\d+)?)/i);
+    const hMatch = svgTag.match(/\bheight=["'](\d+(?:\.\d+)?)/i);
+    const vbMatch = svgTag.match(/\bviewBox=["'][\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)["']/i);
+    const width = Math.round(parseFloat(wMatch?.[1] || vbMatch?.[1] || "200"));
+    const height = Math.round(parseFloat(hMatch?.[1] || vbMatch?.[2] || "200"));
     if (width > 0 && height > 0) {
       return { mimeType: "image/svg+xml", width, height };
     }
@@ -421,359 +423,406 @@ export async function composeNewsPoster(
 
   const h = React.createElement;
 
-  const partnerElement =
-    isCollab && partnerInfo && partnerLogoSize
-      ? h(
-          "div",
-          {
-            style: {
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              maxWidth: 192,
-              height: 70,
-            },
-          },
-          h("img", {
-            src: partnerInfo.dataUri,
-            width: partnerLogoSize.width,
-            height: partnerLogoSize.height,
-            style: {
-              objectFit: "contain",
-            },
-          })
-        )
-      : isCollab
+  const buildPosterElement = (usePartnerImage: boolean, useAiIllustration: boolean) => {
+    const activeIllustrationSrc = useAiIllustration
+      ? illustrationSrc
+      : FALLBACK_ILLUSTRATION_DATA_URI;
+
+    const partnerElement =
+      isCollab && usePartnerImage && partnerInfo && partnerLogoSize
         ? h(
             "div",
             {
               style: {
                 display: "flex",
-                flexDirection: "row",
                 alignItems: "center",
-                gap: 12,
-                backgroundColor: "#FAF6EC",
-                border: "1.5px solid #E5D7B8",
-                borderRadius: 12,
-                padding: "7px 16px 7px 8px",
-                maxWidth: 270,
+                justifyContent: "center",
+                maxWidth: 192,
+                height: 70,
               },
             },
-            h(
-              "div",
-              {
-                style: {
-                  width: 48,
-                  height: 48,
-                  borderRadius: 9,
-                  backgroundColor: "#30261C",
-                  color: "#D4AF37",
-                  fontSize: 19,
-                  fontWeight: 800,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                },
+            h("img", {
+              src: partnerInfo.dataUri,
+              width: partnerLogoSize.width,
+              height: partnerLogoSize.height,
+              style: {
+                objectFit: "contain",
               },
-              getPublisherInitials(collabName)
-            ),
-            h(
-              "div",
-              {
-                style: {
-                  fontSize: collabName.length > 20 ? 15 : 18,
-                  fontWeight: 800,
-                  color: "#2D2319",
-                  lineHeight: 1.15,
-                  display: "flex",
-                },
-              },
-              collabName.length > 28 ? `${collabName.slice(0, 26).trimEnd()}...` : collabName
-            )
+            })
           )
-        : null;
+        : isCollab
+          ? h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  backgroundColor: "#FAF6EC",
+                  border: "1.5px solid #E5D7B8",
+                  borderRadius: 12,
+                  padding: "7px 16px 7px 8px",
+                  maxWidth: 270,
+                },
+              },
+              h(
+                "div",
+                {
+                  style: {
+                    width: 48,
+                    height: 48,
+                    borderRadius: 9,
+                    backgroundColor: "#30261C",
+                    color: "#D4AF37",
+                    fontSize: 19,
+                    fontWeight: 800,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  },
+                },
+                getPublisherInitials(collabName)
+              ),
+              h(
+                "div",
+                {
+                  style: {
+                    fontSize: collabName.length > 20 ? 15 : 18,
+                    fontWeight: 800,
+                    color: "#2D2319",
+                    lineHeight: 1.15,
+                    display: "flex",
+                  },
+                },
+                collabName.length > 28 ? `${collabName.slice(0, 26).trimEnd()}...` : collabName
+              )
+            )
+          : null;
 
-  const lockupChildren: React.ReactNode[] = [];
-  if (isCollab && partnerElement) {
-    lockupChildren.push(partnerElement);
+    const lockupChildren: React.ReactNode[] = [];
+    if (isCollab && partnerElement) {
+      lockupChildren.push(partnerElement);
+      lockupChildren.push(
+        h("img", {
+          src: GOLD_X_DATA_URI,
+          width: 24,
+          height: 24,
+          style: { flexShrink: 0 },
+        })
+      );
+    }
     lockupChildren.push(
       h("img", {
-        src: GOLD_X_DATA_URI,
-        width: 24,
-        height: 24,
-        style: { flexShrink: 0 },
+        src: AMA_LOGO_DATA_URI,
+        width: amaLogoSize.width,
+        height: amaLogoSize.height,
+        style: { objectFit: "contain", flexShrink: 0 },
       })
     );
-  }
-  lockupChildren.push(
-    h("img", {
-      src: AMA_LOGO_DATA_URI,
-      width: amaLogoSize.width,
-      height: amaLogoSize.height,
-      style: { objectFit: "contain", flexShrink: 0 },
-    })
-  );
 
-  const element = h(
-    "div",
-    {
-      style: {
-        width: POSTER_WIDTH,
-        height: POSTER_HEIGHT,
-        display: "flex",
-        background: "linear-gradient(135deg, #FAF6EE 0%, #F2EBD9 100%)",
-        padding: 20,
-        fontFamily,
-      },
-    },
-    // Inner Crisp Light/Ivory Card
-    h(
+    return h(
       "div",
       {
         style: {
-          width: "100%",
-          height: "100%",
+          width: POSTER_WIDTH,
+          height: POSTER_HEIGHT,
           display: "flex",
-          flexDirection: "column",
-          backgroundColor: "#FFFFFF",
-          borderRadius: 22,
-          border: "1.5px solid #E5DAC3",
-          overflow: "hidden",
+          background: "linear-gradient(135deg, #FAF6EE 0%, #F2EBD9 100%)",
+          padding: 20,
+          fontFamily,
         },
       },
-      // Top Gold Accent Bar
-      h("div", {
-        style: {
-          width: "100%",
-          height: 8,
-          background: "linear-gradient(90deg, #30261C 0%, #C9A227 55%, #E0BC4B 100%)",
-          display: "flex",
-          flexShrink: 0,
-        },
-      }),
-      // Main 2-Column Content Grid (Pure Flexbox)
+      // Inner Crisp Light/Ivory Card
       h(
         "div",
         {
           style: {
             width: "100%",
-            flex: 1,
+            height: "100%",
             display: "flex",
-            flexDirection: "row",
-            justifyContent: "space-between",
-            padding: "32px 38px 34px 40px",
-            gap: 32,
+            flexDirection: "column",
+            backgroundColor: "#FFFFFF",
+            borderRadius: 22,
+            border: "1.5px solid #E5DAC3",
+            overflow: "hidden",
           },
         },
-        // LEFT COLUMN: Category Pill + Exact Headline + Logo Lockup + Footer
+        // Top Gold Accent Bar
+        h("div", {
+          style: {
+            width: "100%",
+            height: 8,
+            background: "linear-gradient(90deg, #30261C 0%, #C9A227 55%, #E0BC4B 100%)",
+            display: "flex",
+            flexShrink: 0,
+          },
+        }),
+        // Main 2-Column Content Grid (Pure Flexbox)
         h(
           "div",
           {
             style: {
-              width: 590,
-              height: "100%",
+              width: "100%",
+              flex: 1,
               display: "flex",
-              flexDirection: "column",
+              flexDirection: "row",
               justifyContent: "space-between",
+              padding: "32px 38px 34px 40px",
+              gap: 32,
             },
           },
-          // Top Group: Pill + Headline + Divider
+          // LEFT COLUMN: Category Pill + Exact Headline + Logo Lockup + Footer
           h(
             "div",
             {
               style: {
+                width: 590,
+                height: "100%",
                 display: "flex",
                 flexDirection: "column",
-                alignItems: "flex-start",
+                justifyContent: "space-between",
               },
             },
-            // Category Pill
+            // Top Group: Pill + Headline + Divider
             h(
               "div",
               {
                 style: {
                   display: "flex",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 10,
-                  backgroundColor: "#FAF4E4",
-                  border: "1.2px solid #E6D2A2",
-                  borderRadius: 999,
-                  padding: "7px 18px",
-                  marginBottom: 22,
+                  flexDirection: "column",
+                  alignItems: "flex-start",
                 },
               },
-              h("div", {
-                style: {
-                  width: 9,
-                  height: 9,
-                  borderRadius: 999,
-                  backgroundColor: "#C9A227",
-                  display: "flex",
-                },
-              }),
+              // Category Pill
               h(
                 "div",
                 {
                   style: {
-                    fontSize: 13,
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    backgroundColor: "#FAF4E4",
+                    border: "1.2px solid #E6D2A2",
+                    borderRadius: 999,
+                    padding: "7px 18px",
+                    marginBottom: 22,
+                  },
+                },
+                h("div", {
+                  style: {
+                    width: 9,
+                    height: 9,
+                    borderRadius: 999,
+                    backgroundColor: "#C9A227",
+                    display: "flex",
+                  },
+                }),
+                h(
+                  "div",
+                  {
+                    style: {
+                      fontSize: 13,
+                      fontWeight: 800,
+                      letterSpacing: "1px",
+                      color: "#7A5A0A",
+                      display: "flex",
+                    },
+                  },
+                  pillText.length > 48 ? `${pillText.slice(0, 45)}...` : pillText
+                )
+              ),
+              // Exact Auto-Fitted Headline (Zero Clipping)
+              h(
+                "div",
+                {
+                  style: {
+                    fontSize: headlineFit.fontSize,
                     fontWeight: 800,
-                    letterSpacing: "1px",
-                    color: "#7A5A0A",
+                    lineHeight: headlineFit.lineHeight,
+                    color: "#1F1914",
+                    display: "flex",
+                    width: "100%",
+                    marginBottom: 20,
+                  },
+                },
+                headlineFit.text
+              ),
+              // Gold Accent Divider
+              h("div", {
+                style: {
+                  width: 78,
+                  height: 5,
+                  borderRadius: 999,
+                  backgroundColor: "#C9A227",
+                  display: "flex",
+                },
+              })
+            ),
+            // Bottom Group: Logo Lockup + Footer Line
+            h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 20,
+                  width: "100%",
+                },
+              },
+              // Brand / Collaborator Logo Lockup
+              h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 22,
+                    width: "100%",
+                  },
+                },
+                ...lockupChildren
+              ),
+              // Clean Footer Attribution (AMA Connect Only)
+              h(
+                "div",
+                {
+                  style: {
+                    width: "100%",
+                    borderTop: "1.5px solid #EFE7D6",
+                    paddingTop: 14,
+                    fontSize: footerText.length > 58 ? 13 : 15,
+                    fontWeight: 600,
+                    color: "#5C5248",
                     display: "flex",
                   },
                 },
-                pillText.length > 48 ? `${pillText.slice(0, 45)}...` : pillText
+                footerText
               )
-            ),
-            // Exact Auto-Fitted Headline (Zero Clipping)
-            h(
-              "div",
-              {
-                style: {
-                  fontSize: headlineFit.fontSize,
-                  fontWeight: 800,
-                  lineHeight: headlineFit.lineHeight,
-                  color: "#1F1914",
-                  display: "flex",
-                  width: "100%",
-                  marginBottom: 20,
-                },
-              },
-              headlineFit.text
-            ),
-            // Gold Accent Divider
-            h("div", {
-              style: {
-                width: 78,
-                height: 5,
-                borderRadius: 999,
-                backgroundColor: "#C9A227",
-                display: "flex",
-              },
-            })
+            )
           ),
-          // Bottom Group: Logo Lockup + Footer Line
+          // RIGHT COLUMN: Desk Label + 1:1 Framed Illustration (Zero Crop) + Website
           h(
             "div",
             {
               style: {
+                width: 464,
+                height: "100%",
                 display: "flex",
                 flexDirection: "column",
-                gap: 20,
-                width: "100%",
+                justifyContent: "space-between",
+                alignItems: "flex-end",
               },
             },
-            // Brand / Collaborator Logo Lockup
             h(
               "div",
               {
                 style: {
+                  fontSize: 13,
+                  fontWeight: 800,
+                  letterSpacing: "1.4px",
+                  color: "#9A8C78",
                   display: "flex",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 22,
-                  width: "100%",
                 },
               },
-              ...lockupChildren
+              "AMA CONNECT NEWS DESK"
             ),
-            // Clean Footer Attribution (AMA Connect Only)
             h(
               "div",
               {
                 style: {
-                  width: "100%",
-                  borderTop: "1.5px solid #EFE7D6",
-                  paddingTop: 14,
-                  fontSize: footerText.length > 58 ? 13 : 15,
-                  fontWeight: 600,
-                  color: "#5C5248",
+                  width: ILLUSTRATION_BOX_SIZE + 16,
+                  height: ILLUSTRATION_BOX_SIZE + 16,
+                  borderRadius: 28,
+                  backgroundColor: "#FAF6EE",
+                  border: "1.5px solid #E5DAC3",
+                  padding: 8,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                },
+              },
+              h("img", {
+                src: activeIllustrationSrc,
+                width: ILLUSTRATION_BOX_SIZE,
+                height: ILLUSTRATION_BOX_SIZE,
+                style: {
+                  borderRadius: 20,
+                  objectFit: "contain",
+                },
+              })
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: 13,
+                  fontWeight: 800,
+                  letterSpacing: "0.6px",
+                  color: "#B8860B",
                   display: "flex",
                 },
               },
-              footerText
+              "www.amaconnect.in"
             )
-          )
-        ),
-        // RIGHT COLUMN: Desk Label + 1:1 Framed Illustration (Zero Crop) + Website
-        h(
-          "div",
-          {
-            style: {
-              width: 464,
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "space-between",
-              alignItems: "flex-end",
-            },
-          },
-          h(
-            "div",
-            {
-              style: {
-                fontSize: 13,
-                fontWeight: 800,
-                letterSpacing: "1.4px",
-                color: "#9A8C78",
-                display: "flex",
-              },
-            },
-            "AMA CONNECT NEWS DESK"
-          ),
-          h(
-            "div",
-            {
-              style: {
-                width: ILLUSTRATION_BOX_SIZE + 16,
-                height: ILLUSTRATION_BOX_SIZE + 16,
-                borderRadius: 28,
-                backgroundColor: "#FAF6EE",
-                border: "1.5px solid #E5DAC3",
-                padding: 8,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              },
-            },
-            h("img", {
-              src: illustrationSrc,
-              width: ILLUSTRATION_BOX_SIZE,
-              height: ILLUSTRATION_BOX_SIZE,
-              style: {
-                borderRadius: 20,
-                objectFit: "contain",
-              },
-            })
-          ),
-          h(
-            "div",
-            {
-              style: {
-                fontSize: 13,
-                fontWeight: 800,
-                letterSpacing: "0.6px",
-                color: "#B8860B",
-                display: "flex",
-              },
-            },
-            "www.amaconnect.in"
           )
         )
       )
-    )
-  );
+    );
+  };
 
-  const imgResponse = new ImageResponse(element, {
-    width: POSTER_WIDTH,
-    height: POSTER_HEIGHT,
-    ...(fonts ? { fonts } : {}),
-  });
+  const renderAttempt = async (
+    usePartnerImage: boolean,
+    useAiIllustration: boolean,
+    useCustomFonts: boolean
+  ): Promise<Buffer> => {
+    const imgResponse = new ImageResponse(
+      buildPosterElement(usePartnerImage, useAiIllustration),
+      {
+        width: POSTER_WIDTH,
+        height: POSTER_HEIGHT,
+        ...(useCustomFonts && fonts ? { fonts } : {}),
+      }
+    );
+    return Buffer.from(await imgResponse.arrayBuffer());
+  };
 
-  const arrayBuffer = await imgResponse.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+  // Multi-tier resilience: if a corrupted/unusual publisher logo or illustration causes
+  // Satori/ResVG to throw, cleanly retry with monogram badge and/or vector fallback
+  // so poster generation NEVER crashes with a 500 error.
+  const attempts: Array<[boolean, boolean, boolean]> = [
+    [Boolean(partnerInfo), Boolean(illustrationInfo), Boolean(fonts)],
+    [false, Boolean(illustrationInfo), Boolean(fonts)],
+    [Boolean(partnerInfo), false, Boolean(fonts)],
+    [false, false, Boolean(fonts)],
+    [false, false, false],
+  ];
+
+  let buffer: Buffer | null = null;
+  let lastError: unknown = null;
+  const tried = new Set<string>();
+
+  for (const [usePartner, useIll, useF] of attempts) {
+    const key = `${usePartner}:${useIll}:${useF}`;
+    if (tried.has(key)) continue;
+    tried.add(key);
+    try {
+      buffer = await renderAttempt(usePartner, useIll, useF);
+      break;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[NewsImageComposer] Render fallback (${key}):`, err);
+    }
+  }
+
+  if (!buffer) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Failed to render news poster");
+  }
 
   return {
     buffer,

@@ -144,7 +144,7 @@ async function fetchImageAssetSafely(
         html.match(/<link[^>]*rel=["'][^"']*apple-touch-icon[^"']*["'][^>]*href=["']([^"']+)["']/i)?.[1],
         html.match(/<link[^>]*href=["']([^"']+)["'][^>]*rel=["'][^"']*apple-touch-icon[^"']*["']/i)?.[1],
         html.match(/<link[^>]*rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i)?.[1],
-        html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1],
+        html.match(/<link[^>]*href=["']([^"']+)["'][^>]*rel=["'][^"']*icon[^"']*["']/i)?.[1],
       ].filter(Boolean) as string[];
 
       for (const relHref of Array.from(new Set(candidateMatches)).slice(0, 5)) {
@@ -188,12 +188,15 @@ async function resolveCollaboratorLogo(params: {
   if (apiImgMatch) {
     try {
       await dbConnect();
-      const doc = await ImageFile.findById(apiImgMatch[1]).lean();
-      if (doc && (doc as any).data) {
-        const rawData = (doc as any).data;
+      // Do NOT use .lean() here so Mongoose always hydrates `doc.data` as an exact Node Buffer
+      const doc = await ImageFile.findById(apiImgMatch[1]);
+      if (doc && doc.data) {
+        const rawData: any = doc.data;
         const buf = Buffer.isBuffer(rawData)
           ? rawData
-          : Buffer.from(rawData.buffer || rawData);
+          : rawData?.buffer && typeof rawData?.position === "number"
+            ? Buffer.from(rawData.buffer.subarray(0, rawData.position))
+            : Buffer.from(rawData);
         const asset = await normalizeAssetForOg(buf, 24);
         if (asset) return asset;
       }
