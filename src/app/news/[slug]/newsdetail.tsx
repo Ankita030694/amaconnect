@@ -282,7 +282,7 @@ const NewsDetail = memo(function NewsDetail({ article, relatedNews }: NewsDetail
     () => (article.content || '').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length,
     [article.content]
   );
-  const readTime = `${Math.max(3, Math.ceil(wordCount / 200))} Min Read`;
+  const readTime = `${Math.max(1, Math.ceil(wordCount / 200))} Min Read`;
 
   const displayCategories = useMemo(() => {
     const filtered = (article.categories || []).filter((c) => c && c !== 'All');
@@ -448,13 +448,13 @@ const NewsDetail = memo(function NewsDetail({ article, relatedNews }: NewsDetail
               </div>
             </div>
 
-            {/* Right Image */}
-            <div className="flex-1 w-full max-w-[560px] lg:max-w-none lg:pl-8 flex justify-center">
-              <div className="relative w-full rounded-3xl overflow-hidden shadow-xl border border-[#382E26]/10 bg-[#FAF6EC] flex items-center justify-center p-2 sm:p-3">
+            {/* Right Image (Full Uncropped 16:9 Frame) */}
+            <div className="flex-1 w-full max-w-[580px] lg:max-w-none lg:pl-8 flex justify-center">
+              <div className="relative w-full aspect-[16/9] rounded-3xl overflow-hidden shadow-xl border border-[#382E26]/10 bg-[#FAF8F3] flex items-center justify-center p-1.5 sm:p-2">
                 <img
                   src={getValidImageSrc(article.urlToImage)}
                   alt={article.title}
-                  className="w-full h-auto max-h-[480px] object-contain rounded-2xl"
+                  className="w-full h-full object-contain rounded-2xl"
                   onError={handleImageError}
                 />
               </div>
@@ -788,37 +788,26 @@ const NewsDetail = memo(function NewsDetail({ article, relatedNews }: NewsDetail
                     {relatedNews.map((item) => (
                       <Link key={item._id} href={`/news/${item.slug}`} className="group">
                         <div className="bg-white border border-slate-150 rounded-2xl overflow-hidden hover:shadow-lg transition-all h-full flex flex-col">
-                          <div className="relative h-44 bg-gray-900 overflow-hidden flex items-center justify-center">
+                          <div className="relative w-full aspect-[16/9] bg-[#FAF8F3] border-b border-slate-100 overflow-hidden flex items-center justify-center">
                             {hasValidImage(item.urlToImage) ? (
-                              <>
-                                {/* Blurred background filler */}
-                                <img
-                                  src={getValidImageSrc(item.urlToImage)}
-                                  alt=""
-                                  className="absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-30 select-none pointer-events-none z-0"
-                                />
-                                {/* Golden tint overlay */}
-                                <div className="absolute inset-0 bg-[#B8860B]/15 mix-blend-color select-none pointer-events-none z-0" />
-                                {/* Foreground contained image */}
-                                <img
-                                  src={getValidImageSrc(item.urlToImage)}
-                                  alt={item.title}
-                                  className="relative z-10 max-w-full max-h-full h-full w-auto object-contain group-hover:scale-103 transition-transform duration-500"
-                                  loading="lazy"
-                                  onError={handleImageError}
-                                />
-                              </>
+                              <img
+                                src={getValidImageSrc(item.urlToImage)}
+                                alt={item.title}
+                                className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-500"
+                                loading="lazy"
+                                onError={handleImageError}
+                              />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gray-100">
+                              <div className="w-full h-full flex items-center justify-center bg-[#FAF8F3]">
                                 <span className="text-xs text-gray-400 font-medium">Legal Dispatch</span>
                               </div>
                             )}
-                            <div className="absolute bottom-3 right-3 bg-white/90 backdrop-blur-xs rounded-lg px-2.5 py-1 text-xs font-bold text-[#B8860B] border border-slate-100 shadow-3xs z-20">
-                              {formatDate(item.publishedAt)}
-                            </div>
                           </div>
                           <div className="p-5 flex-grow flex flex-col justify-between">
                             <div>
+                              <div className="text-[11px] font-bold text-[#B8860B] mb-1.5">
+                                {formatDate(item.publishedAt)}
+                              </div>
                               <h3 className="text-base sm:text-lg font-extrabold text-slate-900 mb-2 group-hover:text-[#B8860B] transition-colors line-clamp-2">
                                 {item.title}
                               </h3>

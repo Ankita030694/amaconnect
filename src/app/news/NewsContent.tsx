@@ -82,7 +82,7 @@ const formatNewsDate = (dateStr: string) => {
       const year = parsedDate.getFullYear();
       return { day, monthYear: `${monthStr} ${year}` };
     }
-  } catch (err) {}
+  } catch (err) { }
   return { day: "01", monthYear: "LEGAL NEWS" };
 };
 
@@ -217,11 +217,10 @@ export default function NewsContent({ initialArticles = [], initialHasMore = fal
           <button
             key={cat}
             onClick={() => setActiveCategory(cat)}
-            className={`whitespace-nowrap px-[18px] py-[8px] rounded-full text-[13px] font-semibold transition-all duration-200 cursor-pointer ${
-              activeCategory === cat
-                ? "bg-[#C9A227] text-white shadow-xs"
-                : "bg-white border border-[#E8E4DE] text-[#1E1E1E] hover:border-[#C9A227]"
-            }`}
+            className={`whitespace-nowrap px-[18px] py-[8px] rounded-full text-[13px] font-semibold transition-all duration-200 cursor-pointer ${activeCategory === cat
+              ? "bg-[#C9A227] text-white shadow-xs"
+              : "bg-white border border-[#E8E4DE] text-[#1E1E1E] hover:border-[#C9A227]"
+              }`}
           >
             {cat}
           </button>
@@ -258,36 +257,43 @@ export default function NewsContent({ initialArticles = [], initialHasMore = fal
                 href={topStory.slug ? `/news/${topStory.slug}` : topStory.url || "#"}
                 target={topStory.slug ? undefined : "_blank"}
                 rel={topStory.slug ? undefined : "noopener noreferrer"}
-                className="block group relative w-full h-[400px] sm:h-[440px] rounded-2xl overflow-hidden mb-10 shadow-sm border border-[#E8E4DE] cursor-pointer bg-[#2D2219]"
+                className="block group w-full rounded-2xl overflow-hidden mb-10 shadow-sm hover:shadow-md border border-[#E8E4DE] cursor-pointer bg-white transition-all duration-300"
               >
-                <img
-                  src={getSafeImage(topStory.urlToImage)}
-                  alt={topStory.title}
-                  onError={handleImgError}
-                  className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
-                <div className="absolute bottom-0 left-0 p-6 sm:p-8 w-full">
+                {/* Full uncropped 16:9 image frame with zero overlays hiding logos or headline */}
+                <div className="w-full aspect-[16/9] bg-[#FAF8F3] border-b border-[#E8E4DE] overflow-hidden flex items-center justify-center">
+                  <img
+                    src={getSafeImage(topStory.urlToImage)}
+                    alt={topStory.title}
+                    onError={handleImgError}
+                    className="w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.015]"
+                  />
+                </div>
+                <div className="p-6 sm:p-8 w-full bg-white">
                   <div className="flex flex-wrap items-center gap-2 mb-3">
                     <span className="inline-block bg-[#C9A227] text-[#111111] text-[10px] font-bold uppercase tracking-[0.15em] px-3 py-1 rounded-sm">
                       LEAD STORY
                     </span>
                     {getPrimaryCategory(topStory) && (
-                      <span className="inline-block bg-white/15 backdrop-blur-xs text-white border border-white/25 text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-sm">
+                      <span className="inline-block bg-[#FAF6EC] text-[#413832] border border-[#E9DFCA] text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-sm">
                         {getPrimaryCategory(topStory)}
                       </span>
                     )}
                   </div>
-                  <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white leading-tight max-w-[650px] line-clamp-3 mb-2 font-playfair">
+                  <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-[#1E1E1E] group-hover:text-[#C9A227] transition-colors leading-tight line-clamp-3 mb-2 font-playfair">
                     {topStory.title}
                   </h2>
-                  <p className="text-xs sm:text-sm text-gray-300 line-clamp-2 max-w-[600px] mb-4">
+                  <p className="text-xs sm:text-sm text-[#6B6560] line-clamp-2 mb-4 leading-relaxed">
                     {topStory.description}
                   </p>
-                  <div className="flex items-center text-xs text-white/80 gap-2">
-                    <span className="font-semibold text-[#C9A227]">{topStory.source || "Court Reporter"}</span>
-                    <span>•</span>
-                    <span suppressHydrationWarning>{timeAgo(topStory.publishedAt)}</span>
+                  <div className="flex items-center justify-between pt-3 border-t border-gray-100 text-xs text-[#6B6560]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#C9A227]">{topStory.source || "Court Reporter"}</span>
+                      <span>•</span>
+                      <span suppressHydrationWarning>{timeAgo(topStory.publishedAt)}</span>
+                    </div>
+                    <span className="text-[#C9A227] font-bold group-hover:translate-x-1 transition-transform">
+                      Read Report →
+                    </span>
                   </div>
                 </div>
               </Link>
@@ -325,26 +331,23 @@ export default function NewsContent({ initialArticles = [], initialHasMore = fal
                             </span>
                           </div>
 
-                          {/* News Thumbnail Image */}
-                          <div className="w-full sm:w-[200px] md:w-[240px] h-[190px] sm:h-auto shrink-0 relative overflow-hidden bg-[#2D2219]/5 border-b sm:border-b-0 sm:border-r border-[#E8E4DE]">
+                          {/* News Thumbnail Image (Full 16:9 Uncropped) */}
+                          <div className="w-full sm:w-[270px] md:w-[310px] aspect-[16/9] shrink-0 self-center relative overflow-hidden bg-[#FAF8F3] border-b sm:border sm:m-3 sm:rounded-xl border-[#E8E4DE] flex items-center justify-center">
                             <img
                               src={getSafeImage(story.urlToImage)}
                               alt={story.title}
                               onError={handleImgError}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-500"
                             />
-                            {/* Mobile Date Overlay */}
-                            <div className="sm:hidden absolute top-3 left-3 bg-black/75 backdrop-blur-xs text-white px-2.5 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-xs">
-                              <span>
-                                {day} {monthYear.split(" ")[0]}
-                              </span>
-                            </div>
                           </div>
 
                           {/* Content */}
                           <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between">
                             <div>
                               <div className="flex items-center gap-2 mb-2 flex-wrap">
+                                <span className="sm:hidden text-[10px] font-bold text-[#1E1E1E] uppercase tracking-wider bg-[#FAF9F6] border border-[#E8E4DE] px-2 py-0.5 rounded">
+                                  {day} {monthYear.split(" ")[0]}
+                                </span>
                                 <span className="text-[10px] font-bold text-[#C9A227] uppercase tracking-wider bg-[#C9A227]/10 px-2 py-0.5 rounded">
                                   {story.source || "Legal Dispatch"}
                                 </span>
@@ -418,12 +421,12 @@ export default function NewsContent({ initialArticles = [], initialHasMore = fal
                         <span className="text-xl font-bold text-[#C9A227] italic shrink-0 w-6 font-playfair pt-1">
                           0{index + 1}
                         </span>
-                        <div className="w-[74px] h-[54px] rounded-xl overflow-hidden shrink-0 bg-[#2D2219]/5 border border-[#E8E4DE] relative">
+                        <div className="w-[96px] aspect-[16/9] rounded-lg overflow-hidden shrink-0 bg-[#FAF8F3] border border-[#E8E4DE] relative flex items-center justify-center">
                           <img
                             src={getSafeImage(story.urlToImage)}
                             alt={story.title}
                             onError={handleImgError}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-300"
                           />
                         </div>
                         <div className="min-w-0 flex-1">

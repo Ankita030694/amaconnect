@@ -2,13 +2,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { 
-  faPlus, 
-  faEdit, 
-  faTrash, 
+import {
+  faPlus,
+  faEdit,
+  faTrash,
   faUpload,
-  faSearch, 
-  faChevronLeft, 
+  faSearch,
+  faChevronLeft,
   faChevronRight,
   faTimes,
   faArrowLeft,
@@ -18,7 +18,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons';
 import dynamic from 'next/dynamic';
 
-const TiptapEditor = dynamic(() => import('../interviews/TiptapEditor'), { 
+const TiptapEditor = dynamic(() => import('../interviews/TiptapEditor'), {
   ssr: false,
   loading: () => (
     <div className="flex items-center justify-center p-8 bg-slate-50 border border-slate-200 rounded-xl min-h-[350px]">
@@ -44,6 +44,9 @@ interface CustomNews {
   content?: string;
   isPinned?: boolean;
   order?: number;
+  isCollaboration?: boolean;
+  collaboratorName?: string;
+  collaboratorLogo?: string;
 }
 
 export default function CustomNewsDashboard() {
@@ -63,7 +66,10 @@ export default function CustomNewsDashboard() {
     slug: '',
     content: '',
     isPinned: false,
-    order: 1
+    order: 1,
+    isCollaboration: false,
+    collaboratorName: '',
+    collaboratorLogo: ''
   });
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -73,11 +79,14 @@ export default function CustomNewsDashboard() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [writeupInput, setWriteupInput] = useState('');
+  const [lastSourceUrl, setLastSourceUrl] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationStep, setGenerationStep] = useState('');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingCollabLogo, setUploadingCollabLogo] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const collabLogoInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -122,28 +131,83 @@ export default function CustomNewsDashboard() {
     }
   };
 
-  const handleGenerateAIImage = async () => {
-    const defaultPrompt = newArticle.title 
-      ? `A professional, high-quality legal editorial illustration representing: ${newArticle.title}. Theme colors MUST strictly be Dark Mocha Brown (#382E26 / #2D2219) and Regal Ochre Gold (#C9A227 / #D4AF37) with warm amber and ivory highlights. STRICTLY NO BLUE COLORS. Full composition without cropping.`
-      : "A professional legal news illustration with modern scales of justice, Dark Mocha Brown (#382E26) and Regal Ochre Gold (#C9A227) palette, warm golden amber lighting, strictly no blue colors, premium digital art";
-    
-    const userPrompt = window.prompt("Enter highly optimized prompt for the AI image generator:", defaultPrompt);
-    if (userPrompt === null) return;
+  const handleCollabLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    const finalPrompt = userPrompt.trim() || defaultPrompt;
+    try {
+      setUploadingCollabLogo(true);
+
+      if (file.size > 10 * 1024 * 1024) {
+        alert("Logo image is too large. Max size is 10MB.");
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "Logo upload failed");
+      }
+
+      const data = await res.json();
+      if (data.url) {
+        setNewArticle(prev => ({
+          ...prev,
+          collaboratorLogo: data.url,
+        }));
+      }
+    } catch (err: any) {
+      console.error("Error uploading collaborator logo:", err);
+      alert(`Failed to upload publisher logo: ${err.message || "Unknown error"}`);
+    } finally {
+      setUploadingCollabLogo(false);
+      if (collabLogoInputRef.current) {
+        collabLogoInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleGenerateAIImage = async () => {
+    if (!newArticle.title.trim()) {
+      alert("Please enter or generate the news Headline (Title) first so the AI image matches the topic.");
+      return;
+    }
+
+    if (newArticle.isCollaboration && !newArticle.collaboratorName?.trim()) {
+      alert("Please enter the Collaborator Publisher Name when Collaboration mode is enabled.");
+      return;
+    }
+
+    const primaryCategory =
+      newArticle.categories?.find((c) => c && c !== "All") || "Legal Updates";
 
     try {
       setIsGeneratingImage(true);
-      const res = await fetch("/api/blogs/generate-image", {
+      const res = await fetch("/api/custom-news/generate-image", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ prompt: finalPrompt }),
+        body: JSON.stringify({
+          title: newArticle.title.trim(),
+          description: newArticle.description.trim(),
+          category: primaryCategory,
+          isCollaboration: Boolean(newArticle.isCollaboration),
+          collaboratorName: (newArticle.collaboratorName || "").trim(),
+          collaboratorLogo: (newArticle.collaboratorLogo || "").trim(),
+          sourceUrl: (newArticle.url || lastSourceUrl || "").trim(),
+        }),
       });
 
       if (!res.ok) {
-        const errorData = await res.json();
+        const errorData = await res.json().catch(() => ({}));
         throw new Error(errorData.error || "Image generation failed.");
       }
 
@@ -153,10 +217,13 @@ export default function CustomNewsDashboard() {
           ...prev,
           urlToImage: data.imageUrl
         }));
+        const collabNote = data.isCollaboration
+          ? ` with ${newArticle.collaboratorName} × AMA Connect co-branding`
+          : " with AMA Connect branding";
         if (data.warning) {
-          alert(`Image generated successfully: ${data.warning}`);
+          alert(`News poster generated${collabNote}: ${data.warning}`);
         } else {
-          alert("AI Image generated successfully!");
+          alert(`News poster generated successfully${collabNote}!`);
         }
       } else {
         throw new Error("No image URL returned from API.");
@@ -178,23 +245,23 @@ export default function CustomNewsDashboard() {
     let interval: ReturnType<typeof setInterval> | undefined;
     try {
       setIsGenerating(true);
-      
+
       const steps = [
-        "Extracting source article & researching legal reports...",
-        "Structuring Bar & Bench style headline & outline...",
-        "Drafting long-form legal news report (1,300+ words)...",
-        "Polishing sections, quotes & contextual interlinks..."
+        "Collecting & verifying source facts...",
+        "Matching exact topic, headline & category tags...",
+        "Drafting concise 3-4 paragraph news brief...",
+        "Verifying factual accuracy & sanitizing output..."
       ];
 
       let currentStepIdx = 0;
       setGenerationStep(steps[0]);
-      
+
       interval = setInterval(() => {
         if (currentStepIdx < steps.length - 1) {
           currentStepIdx++;
           setGenerationStep(steps[currentStepIdx]);
         }
-      }, 7500);
+      }, 4000);
 
       const res = await fetch("/api/custom-news/generate", {
         method: "POST",
@@ -222,16 +289,20 @@ export default function CustomNewsDashboard() {
           : prev.categories,
       }));
       setNewsType('internal');
+      if (Array.isArray(generated.sources) && generated.sources.length > 0) {
+        setLastSourceUrl(generated.sources[0]);
+      }
       setWriteupInput('');
-      
+
       const sourceCount = Array.isArray(generated.sources) ? generated.sources.length : 0;
+      const paraText = generated.paragraphCount ? `${generated.paragraphCount}-paragraph ` : '';
       const wcText = generated.wordCount ? ` (${generated.wordCount} words)` : '';
       alert(
-        `Bar & Bench style news draft${wcText} generated from ${generated.mode === 'researched' ? 'real news reports found online' : 'the text/links you provided'}` +
-        `${sourceCount ? ` (${sourceCount} source${sourceCount > 1 ? 's' : ''} linked at the bottom)` : ''}. ` +
+        `Concise ${paraText}news draft${wcText} generated from ${generated.mode === 'researched' ? 'verified news reports found online' : 'the text/links you provided'}` +
+        `${sourceCount ? ` (${sourceCount} verified source${sourceCount > 1 ? 's' : ''} checked)` : ''}. ` +
         `Please review before publishing.`
       );
-      
+
     } catch (err: any) {
       console.error("AI Generation Error:", err);
       alert(err.message || "Something went wrong during generation.");
@@ -259,8 +330,8 @@ export default function CustomNewsDashboard() {
     fetchNews();
   }, []);
 
-  const filteredNews = news.filter(item => 
-    item.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
+  const filteredNews = news.filter(item =>
+    item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
     item.source.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
@@ -342,7 +413,10 @@ export default function CustomNewsDashboard() {
       slug: newsType === 'internal' ? (newArticle.slug?.trim() || generateSlug(newArticle.title)) : '',
       content: newsType === 'internal' ? (newArticle.content || '') : '',
       isPinned: Boolean(newArticle.isPinned),
-      order: Number(newArticle.order) || 1
+      order: Number(newArticle.order) || 1,
+      isCollaboration: Boolean(newArticle.isCollaboration),
+      collaboratorName: newArticle.isCollaboration ? (newArticle.collaboratorName || '').trim() : '',
+      collaboratorLogo: newArticle.isCollaboration ? (newArticle.collaboratorLogo || '').trim() : ''
     };
 
     try {
@@ -362,7 +436,7 @@ export default function CustomNewsDashboard() {
       }
 
       alert(formMode === 'add' ? 'News published successfully!' : 'News updated successfully!');
-      
+
       setShowForm(false);
       fetchNews();
     } catch (err: any) {
@@ -388,7 +462,10 @@ export default function CustomNewsDashboard() {
       categories: normalizedCats,
       slug: isInternal ? (article.slug || generateSlug(article.title)) : (article.slug || ''),
       isPinned: Boolean(article.isPinned),
-      order: typeof article.order === 'number' && article.order > 0 ? article.order : 1
+      order: typeof article.order === 'number' && article.order > 0 ? article.order : 1,
+      isCollaboration: Boolean(article.isCollaboration || article.collaboratorName),
+      collaboratorName: article.collaboratorName || '',
+      collaboratorLogo: article.collaboratorLogo || ''
     });
     setNewsType(isInternal ? 'internal' : 'external');
     setShowForm(true);
@@ -447,7 +524,10 @@ export default function CustomNewsDashboard() {
                     slug: '',
                     content: '',
                     isPinned: false,
-                    order: 1
+                    order: 1,
+                    isCollaboration: false,
+                    collaboratorName: '',
+                    collaboratorLogo: ''
                   });
                   setNewsType('internal');
                   setShowForm(true);
@@ -514,7 +594,7 @@ export default function CustomNewsDashboard() {
                             <img
                               src={article.urlToImage || "/logo_qa.png"}
                               alt={article.title}
-                              className="w-16 h-10 object-cover rounded-lg bg-slate-100 border border-slate-200/50 shadow-3xs"
+                              className="w-24 aspect-[16/9] object-contain rounded-lg bg-[#FAF8F3] border border-slate-200/70 shadow-3xs"
                             />
                           </td>
                           <td className="p-4 max-w-xs">
@@ -629,20 +709,20 @@ export default function CustomNewsDashboard() {
             </div>
 
             <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-6 max-h-[calc(100dvh-200px)] overflow-y-auto">
-              
+
               {/* AI Writeup Generator Card */}
               <div className="mb-2 p-6 border border-amber-200/80 bg-gradient-to-br from-amber-50/40 to-orange-50/10 rounded-2xl shadow-3xs relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-24 h-24 bg-gradient-to-bl from-amber-200/10 to-transparent rounded-bl-full pointer-events-none"></div>
-                
+
                 <div className="flex items-center justify-between mb-4">
                   <div className="flex items-center gap-2">
                     <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-amber-100 text-[#B8860B] text-xs font-bold animate-pulse">✨</span>
                     <div>
                       <h3 className="text-slate-800 text-sm font-bold uppercase tracking-wider">
-                        AI News Auto-Generator (Bar &amp; Bench Style)
+                        AI News Auto-Generator (Concise 3-4 Paragraphs)
                       </h3>
                       <p className="text-slate-500 text-[11px] mt-0.5 leading-relaxed normal-case">
-                        Paste the actual article text and/or a news link, or just a headline/topic. AI reports facts from your text, linked pages, or verified court reports online (with sources) and auto-assigns categories.
+                        Paste article text, a news link, or a headline/topic. AI writes a strictly factual, to-the-point 3-4 paragraph news brief locked to your topic with zero filler or hallucinations, and auto-assigns exact matching category tags.
                       </p>
                     </div>
                   </div>
@@ -655,7 +735,7 @@ export default function CustomNewsDashboard() {
                     placeholder="Paste the news article text and/or its link (https://...), or enter a specific headline to research, e.g. 'Supreme Court verdict on ...'"
                     className="w-full bg-white border border-amber-200/50 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#B8860B] focus:ring-1 focus:ring-[#B8860B]/20 transition-all text-slate-800 placeholder:text-slate-400 min-h-[100px] resize-y shadow-inner shadow-slate-50/50"
                   />
-                  
+
                   <div className="flex justify-end">
                     <button
                       type="button"
@@ -679,7 +759,7 @@ export default function CustomNewsDashboard() {
               </div>
 
               <div className="grid grid-cols-1 gap-6">
-                
+
                 {/* News Type Toggle */}
                 <div className="mb-2">
                   <div className="flex bg-slate-100 p-1 rounded-xl w-full sm:w-fit">
@@ -740,40 +820,123 @@ export default function CustomNewsDashboard() {
                       />
                     </div>
                   </div>
-                  
+
                   <div className="space-y-4">
                     {newsType === 'external' ? (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
-                        Target URL <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="url"
-                        name="url"
-                        value={newArticle.url}
-                        onChange={handleInputChange}
-                        required={newsType === 'external'}
-                        placeholder="https://..."
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white transition-all text-slate-800 placeholder:text-slate-400"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
+                          Target URL <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="url"
+                          name="url"
+                          value={newArticle.url}
+                          onChange={handleInputChange}
+                          required={newsType === 'external'}
+                          placeholder="https://..."
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white transition-all text-slate-800 placeholder:text-slate-400"
+                        />
+                      </div>
                     ) : (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
-                        Article URL Slug <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        name="slug"
-                        value={newArticle.slug || ''}
-                        onChange={handleInputChange}
-                        required={newsType === 'internal'}
-                        placeholder="e.g. supreme-court-ruling-2026"
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white transition-all text-slate-800 placeholder:text-slate-400"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
+                          Article URL Slug <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          name="slug"
+                          value={newArticle.slug || ''}
+                          onChange={handleInputChange}
+                          required={newsType === 'internal'}
+                          placeholder="e.g. supreme-court-ruling-2026"
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white transition-all text-slate-800 placeholder:text-slate-400"
+                        />
+                      </div>
                     )}
-                    
+
+                    {/* Collaborator Publisher Toggle (for Co-Branded News Poster) */}
+                    <div className="p-3.5 rounded-xl border border-amber-200/80 bg-[#FDFBF6] space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <label htmlFor="isCollaboration" className="text-xs font-bold text-slate-800 uppercase tracking-wide cursor-pointer block">
+                            In Collaboration with Publisher
+                          </label>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Toggle on to include [Publisher Logo] × [AMA Connect] in the generated news poster.
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          id="isCollaboration"
+                          name="isCollaboration"
+                          checked={Boolean(newArticle.isCollaboration)}
+                          onChange={handleInputChange}
+                          className="w-4 h-4 text-[#B8860B] rounded border-slate-300 focus:ring-[#B8860B] cursor-pointer shrink-0"
+                        />
+                      </div>
+
+                      {newArticle.isCollaboration && (
+                        <div className="space-y-3 pt-2 border-t border-amber-200/60">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
+                              Publisher Name <span className="text-red-500">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              name="collaboratorName"
+                              value={newArticle.collaboratorName || ''}
+                              onChange={handleInputChange}
+                              placeholder="e.g. WillDraft, Bar & Bench, LiveLaw"
+                              className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:border-[#B8860B] transition-all text-slate-800 placeholder:text-slate-400"
+                            />
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                                Publisher Logo (Optional)
+                              </label>
+                              <div>
+                                <input
+                                  type="file"
+                                  ref={collabLogoInputRef}
+                                  accept="image/*"
+                                  onChange={handleCollabLogoUpload}
+                                  className="hidden"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => collabLogoInputRef.current?.click()}
+                                  disabled={uploadingCollabLogo}
+                                  className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <FontAwesomeIcon icon={faUpload} />
+                                  <span>{uploadingCollabLogo ? 'Uploading...' : 'Upload Logo'}</span>
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                name="collaboratorLogo"
+                                value={newArticle.collaboratorLogo || ''}
+                                onChange={handleInputChange}
+                                placeholder="Upload or paste publisher logo URL / website URL"
+                                className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-[#B8860B] transition-all text-slate-800 placeholder:text-slate-400"
+                              />
+                              {newArticle.collaboratorLogo && (
+                                <img
+                                  src={newArticle.collaboratorLogo}
+                                  alt="Publisher logo"
+                                  className="w-9 h-9 rounded-lg object-contain bg-white border border-slate-200 p-1 shrink-0"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
                         <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide">
@@ -802,9 +965,9 @@ export default function CustomNewsDashboard() {
                             onClick={handleGenerateAIImage}
                             disabled={isGeneratingImage}
                             className="px-3 py-1 bg-amber-50 hover:bg-amber-100 border border-[#D4AF37]/35 text-[#B8860B] rounded-lg text-[10px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                            title="Generate image with AI"
+                            title="Generate clean 16:9 AMA Connect news poster with AI"
                           >
-                            <span>{isGeneratingImage ? '💫 Generating...' : '✨ Generate AI'}</span>
+                            <span>{isGeneratingImage ? '💫 Generating...' : '✨ Generate AI Poster'}</span>
                           </button>
                         </div>
                       </div>
@@ -849,7 +1012,7 @@ export default function CustomNewsDashboard() {
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white transition-all text-slate-800 placeholder:text-slate-400"
                       />
                     </div>
-                    
+
                     <div>
                       <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
                         Author
@@ -901,11 +1064,10 @@ export default function CustomNewsDashboard() {
                             key={cat}
                             type="button"
                             onClick={() => handleCategoryToggle(cat)}
-                            className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                              newArticle.categories.includes(cat)
-                                ? 'bg-[#B8860B] border-[#B8860B] text-white'
-                                : 'bg-white border-slate-200 text-slate-500 hover:border-[#B8860B] hover:text-[#B8860B]'
-                            }`}
+                            className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${newArticle.categories.includes(cat)
+                              ? 'bg-[#B8860B] border-[#B8860B] text-white'
+                              : 'bg-white border-slate-200 text-slate-500 hover:border-[#B8860B] hover:text-[#B8860B]'
+                              }`}
                           >
                             {cat}
                           </button>
@@ -927,7 +1089,7 @@ export default function CustomNewsDashboard() {
                           Pin to Top
                         </label>
                       </div>
-                      
+
                       {newArticle.isPinned && (
                         <div className="flex items-center gap-2">
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wide">
@@ -948,11 +1110,13 @@ export default function CustomNewsDashboard() {
 
                   <div className="space-y-4">
                     <div className="p-4 border border-slate-200 rounded-xl bg-slate-50">
-                      <span className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-2">Image Preview</span>
+                      <span className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-2">Image Preview (Full 16:9 Uncropped)</span>
                       {newArticle.urlToImage ? (
-                         <img src={newArticle.urlToImage} alt="Preview" className="w-full h-40 object-cover rounded-lg border border-slate-200" />
+                        <div className="w-full aspect-[16/9] rounded-lg border border-slate-200 bg-[#FAF8F3] overflow-hidden flex items-center justify-center">
+                          <img src={newArticle.urlToImage} alt="Preview" className="w-full h-full object-contain" />
+                        </div>
                       ) : (
-                        <div className="w-full h-40 bg-slate-200 rounded-lg flex items-center justify-center text-slate-400 text-sm">
+                        <div className="w-full aspect-[16/9] bg-slate-200 rounded-lg flex items-center justify-center text-slate-400 text-sm">
                           No image provided
                         </div>
                       )}

@@ -221,6 +221,9 @@ const CustomNewsSchema = new Schema({
   categories: [{ type: String }],
   isPinned: { type: Boolean, default: false },
   order: { type: Number, default: 0 },
+  isCollaboration: { type: Boolean, default: false },
+  collaboratorName: { type: String, default: "" },
+  collaboratorLogo: { type: String, default: "" },
   createdAt: { type: Date, default: Date.now }
 }, { collection: "custom_news" });
 

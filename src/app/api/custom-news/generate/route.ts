@@ -13,12 +13,26 @@ export const maxDuration = 300;
 
 const PRIMARY_MODEL = "gpt-6.1-sol";
 const HELPER_MODEL = "gpt-6-luna";
-// Below this many characters of admin-supplied text we treat the input as a topic/headline
-// and research the real news with web search so the article has full factual depth.
-const MIN_SOURCE_CHARS = 1800;
-const MIN_TARGET_WORDS = 1150;
+
+// Below this many characters of admin-supplied/scraped text we treat the input as a short
+// topic or headline and run web search so the AI only reports verified facts.
+const MIN_SOURCE_CHARS = 600;
+const MIN_PARAGRAPHS = 3;
+const MAX_PARAGRAPHS = 4;
+const MAX_TARGET_WORDS = 280;
 const MAX_URLS = 4;
 const MAX_FETCHED_CHARS = 30000;
+
+const ALLOWED_SPECIFIC_CATEGORIES = [
+  "Legal Updates",
+  "Supreme Court",
+  "High Court",
+  "Legislation",
+  "Corporate",
+  "Criminal",
+] as const;
+
+const ALLOWED_CATEGORY_SET = new Set<string>(ALLOWED_SPECIFIC_CATEGORIES);
 
 const sanitizeText = (txt: string) =>
   (txt || "")
@@ -168,13 +182,32 @@ const countWords = (html: string) =>
     .split(" ")
     .filter(Boolean).length;
 
-const stripCodeFences = (raw: string) => {
-  let out = (raw || "").trim();
-  if (out.startsWith("```html")) out = out.slice(7).trim();
-  else if (out.startsWith("```")) out = out.slice(3).trim();
-  if (out.endsWith("```")) out = out.slice(0, -3).trim();
-  return out;
-};
+/**
+ * Cleans an array of paragraph strings so each entry contains ONLY safe inline HTML
+ * (no nested <p>, headings, lists, blockquotes, tables, or wrappers).
+ */
+function cleanParagraphList(rawParagraphs: unknown): string[] {
+  const list: string[] = Array.isArray(rawParagraphs)
+    ? rawParagraphs.map((p) => String(p ?? ""))
+    : typeof rawParagraphs === "string"
+      ? rawParagraphs
+        .split(/(?:<\/p>\s*<p[^>]*>|\n{2,})/i)
+        .map((p) => p.trim())
+      : [];
+
+  return list
+    .map((raw) => {
+      const text = sanitizeText(raw)
+        .replace(/<\/?(p|div|section|article|h[1-6]|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|br|hr)\b[^>]*>/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return sanitizeHtml(text).trim();
+    })
+    .filter((p) => countWords(p) >= 5);
+}
+
+const paragraphsToHtml = (paragraphs: string[]) =>
+  paragraphs.map((p) => `<p>${p}</p>`).join("");
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -182,7 +215,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const apiKey = process.env.HELLO_DROP_CHOO;
+  const apiKey = process.env.HELLO_DROP_CHOO || process.env.OPENAI_API_KEY;
   if (!apiKey) {
     return NextResponse.json(
       { error: "OpenAI API configuration secret (HELLO_DROP_CHOO) is not set." },
@@ -208,7 +241,7 @@ export async function POST(request: NextRequest) {
     });
 
     // ------------------------------------------------------------------
-    // STEP 1: Collect real source material (pasted text + linked pages + web search)
+    // STEP 1: Collect verified source material (pasted text + linked pages + web search if short)
     // ------------------------------------------------------------------
     const urls = Array.from(new Set(writeup.match(/https?:\/\/[^\s<>"')]+/g) || [])).slice(0, MAX_URLS);
     const userText = writeup.replace(/https?:\/\/[^\s<>"')]+/g, " ").replace(/\s+/g, " ").trim();
@@ -231,9 +264,9 @@ export async function POST(request: NextRequest) {
         .filter(Boolean)
         .join("\n\n---\n\n");
     } else {
-      // Topic / headline / short note or unscrapable link: compile an exhaustive research dossier via web search
+      // Short topic / headline or unscrapable link: fetch strictly verified facts via web search
       mode = "researched";
-      console.log("[AI News Generator] Researching comprehensive legal news dossier with web search...");
+      console.log("[AI News Generator] Researching verified facts with web search...");
 
       const research = await openai.responses.create({
         model: PRIMARY_MODEL,
@@ -249,309 +282,247 @@ export async function POST(request: NextRequest) {
         input: [
           {
             role: "system",
-            content: `You are the Senior Legal Research Desk for AMA Connect, an Indian legal news publication modelled on Bar & Bench and LiveLaw. Today's date is ${today}.
-Use web search to find the ACTUAL, specific news reports, court orders, interviews, or legal developments about the topic/link provided by the editor. Prefer authoritative sources: Bar & Bench, LiveLaw, SCC Online, Supreme Court / High Court official portals, The Hindu, Indian Express, Economic Times, Business Standard, PTI/ANI, PIB, and official regulatory filings.
+            content: `You are a Legal News Fact- Checker for AMA Connect(India).Today's date is ${today}.
+Use web search to find the ACTUAL, specific news report, court order, or legal development matching the exact topic/ link provided by the editor.
+Prioritize authoritative sources: Bar & Bench, LiveLaw, SCC Online, Supreme Court / High Court portals, The Hindu, Indian Express, Economic Times, PTI / ANI, and PIB.
 
-Compile an EXHAUSTIVE, LONG-FORM RESEARCH DOSSIER (aim for 800-1,500 words of detailed factual notes) organized under these headings:
-1. HEADLINE EVENT / CORE DEVELOPMENT: Exact court/authority/firm, bench/coram, case title or interviewee/personalities, date, and core ruling or announcement.
-2. VERBATIM QUOTES, JUDICIAL OBSERVATIONS & EXCHANGES: Every direct quote, judicial observation, order excerpt, or interview question-and-answer point reported across the sources. Preserve exact wording inside quotation marks with speaker attribution.
-3. FACTUAL MATRIX & CHRONOLOGY: Complete sequence of events, dates, transaction figures, lower court / tribunal history, or career/firm milestones leading up to this news.
-4. SUBMISSIONS, ARGUMENTS & KEY THEMES: Detailed breakdown of arguments by petitioners, respondents, senior advocates, or the thematic insights shared by the featured legal personality.
-5. STATUTORY, CONSTITUTIONAL & REGULATORY FRAMEWORK: Specific Acts, sections, articles, bilateral treaties, SEBI/RBI/IBC/ECB rules, or landmark judicial precedents involved and how they apply.
-6. OUTCOME, OPERATIVE DIRECTIONS & APPEARANCES: Final directions, next steps, and names of Senior Advocates, counsels, and law firms appearing for the parties.
+Compile a CONCISE, VERIFIED FACT SHEET(200 - 400 words) containing ONLY facts directly about this exact topic:
+      1. CORE EVENT: Exact court / authority / entity, bench / coram(only if reported), parties / names, date, and what happened.
+2. ESSENTIAL DETAILS: Key facts, specific issue, cited statutory provision / order(only if reported), and any short verbatim quote if present.
+3. OUTCOME / NEXT STEP: Final order, direction, or immediate status.
 
-Rules:
-- Report ONLY verifiable facts from the sources found. Never invent fake case numbers, fake names, or fabricated quotes.
-- If you cannot find any actual news report or verifiable legal topic matching the query, reply with exactly: NO_NEWS_FOUND`,
+STRICT RULES:
+- Stay 100% locked to the exact topic requested. Do NOT pull in unrelated cases, broad legal history, or extra commentary.
+- Report ONLY verifiable facts from the search results. NEVER invent case numbers, names, dates, sections, or quotes.
+- If no verifiable news report exists for this exact topic, reply with exactly: NO_NEWS_FOUND`,
           },
           {
             role: "user",
-            content: `Topic / headline / link to research thoroughly: ${userText || writeup}${
+            content: `Exact topic / headline / link to verify: ${userText || writeup}${
               fetchedPages.length ? `\n\nExtracted page content:\n${fetchedPages.join("\n\n")}` : ""
             }`,
           },
         ],
       });
 
-      const notes = (research.output_text || "").trim();
-      if (!notes || (/NO_NEWS_FOUND/i.test(notes) && providedChars < 200)) {
-        return NextResponse.json(
-          {
-            error:
-              "No actual news report could be found for this topic. Paste the real article text or a link to the news report and try again.",
-          },
-          { status: 422 }
-        );
-      }
+  const notes = (research.output_text || "").trim();
+  if (!notes || (/NO_NEWS_FOUND/i.test(notes) && providedChars < 200)) {
+    return NextResponse.json(
+      {
+        error:
+          "No actual news report could be found for this topic. Paste the real article text or a link to the news report and try again.",
+      },
+      { status: 422 }
+    );
+  }
 
-      for (const item of research.output || []) {
-        if (item.type === "message") {
-          for (const part of item.content || []) {
-            if (part.type === "output_text") {
-              for (const ann of part.annotations || []) {
-                if (ann.type === "url_citation" && ann.url) {
-                  const clean = ann.url.replace(/[?&]utm_[^&]+/g, "");
-                  if (!sources.includes(clean)) sources.push(clean);
-                }
-              }
+  for (const item of research.output || []) {
+    if (item.type === "message") {
+      for (const part of item.content || []) {
+        if (part.type === "output_text") {
+          for (const ann of part.annotations || []) {
+            if (ann.type === "url_citation" && ann.url) {
+              const clean = ann.url.replace(/[?&]utm_[^&]+/g, "");
+              if (!sources.includes(clean)) sources.push(clean);
             }
           }
         }
       }
-
-      sourceMaterial = [
-        notes && `RESEARCH DOSSIER (from web search, ${today}):\n${notes}`,
-        userText && `ADMIN-PROVIDED TEXT:\n${userText}`,
-        ...fetchedPages,
-      ]
-        .filter(Boolean)
-        .join("\n\n---\n\n");
     }
+  }
 
-    // ------------------------------------------------------------------
-    // STEP 2A: Generate Bar & Bench Style Metadata, Category & Section Outline
-    // ------------------------------------------------------------------
-    console.log(`[AI News Generator] Step 2A: generating Bar & Bench style metadata & outline with ${HELPER_MODEL} (mode: ${mode})...`);
+  sourceMaterial = [
+    notes && `VERIFIED RESEARCH NOTES(${ today }): \n${ notes }`,
+    userText && `ADMIN - PROVIDED TEXT: \n${ userText }`,
+    ...fetchedPages,
+  ]
+    .filter(Boolean)
+    .join("\n\n---\n\n");
+}
 
-    const metaCompletion = await openai.chat.completions.create({
-      model: HELPER_MODEL,
-      reasoning_effort: "low",
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: `You are the Managing Editor of AMA Connect (https://www.amaconnect.in/), an Indian legal journalism platform whose editorial style is modelled directly on Bar & Bench (barandbench.com). Today's date is ${today}.
+// ------------------------------------------------------------------
+// STEP 2: Generate Strictly Concise 3-4 Paragraph News Report + Aligned Metadata
+// ------------------------------------------------------------------
+console.log(
+  `[AI News Generator] Step 2: generating strictly concise 3-4 paragraph news brief with ${ PRIMARY_MODEL }(mode: ${ mode })...`
+);
 
-Analyze the SOURCE MATERIAL and produce the editorial metadata and a 6-to-8 section outline for a comprehensive, publication-grade legal news or feature article.
+  const draftCompletion = await openai.chat.completions.create({
+    model: PRIMARY_MODEL,
+    reasoning_effort: "low",
+    max_completion_tokens: 4096,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+          content: `You are a Senior Legal News Editor at AMA Connect(https://www.amaconnect.in/), an Indian legal news platform. Today's date is ${today}.
 
-Determine the "articleType":
-- "interview_feature": If the source material is an interview, Q&A, conversation, profile, or law firm / partner strategy feature (e.g., Bar & Bench's Interviews or Law Firms features).
-- "court_news": If the source material reports on a Supreme Court, High Court, Tribunal, or foreign/international court order, judgment, hearing, or petition/PIL.
-- "corporate_regulatory": If the source material covers law firm deals, mergers, SEBI/RBI/CCI/government notifications, legislation, or policy developments.
+            Your job is to produce an EXTREMELY CONCISE, TO - THE - POINT, FACT - ONLY legal news brief strictly locked to the exact topic in the SOURCE MATERIAL.
 
-BAR & BENCH HEADLINE & STANDFIRST CONVENTIONS:
-- "title": Craft a sharp, authoritative Bar & Bench style headline (70 to 110 characters):
-  * For interviews/features or striking judicial remarks: Lead with a compelling direct quote or core statement followed by a colon and attribution (e.g., "We're not dabbling in India, we've been committed for decades: A&O Shearman's Pallavi Gopinath Aney" or "SEM notice asking Neha Bora to sign peace bond not based on mere hearsay: Delhi High Court").
-  * For rulings, pleas, or corporate news: Use crisp active voice naming the Court/Institution and exact legal action (e.g., "UK Court of Appeal rejects India's challenge to arbitration over Andhra Pradesh bauxite project").
-- "description": A 2-sentence Bar & Bench style subheadline / standfirst (160 to 260 characters) that captures the key hook, bench/speaker, and core legal or strategic takeaway.
-- "slug": Clean URL-friendly kebab-case slug.
-- "categories": Array of 2 to 3 matching categories chosen strictly from: ["All", "Legal Updates", "Supreme Court", "High Court", "Legislation", "Corporate", "Criminal"]. Always include "All".
-- "outline": An array of 6 to 8 specific, vivid, journalistic <h2> headings that map out the entire story in depth. Never use generic one-word headings like "Introduction" or "Conclusion".
-- "insufficient": Set to true ONLY if the source material is completely empty, gibberish, or contains no identifiable legal/news subject.
+================================================================================
+MANDATORY HARD RULES (ZERO EXCEPTIONS):
+================================================================================
+1. **STRICTLY 3 OR 4 PARAGRAPHS ONLY ("paragraphs" array of length 3 or 4)**:
+   - Return an array of **EXACTLY 3 or 4** short, crisp paragraph strings.
+   - Each paragraph MUST be **2 to 3 concise sentences (~40 to 65 words)**.
+   - Total body length MUST stay strictly around **140 to 250 words** (never exceed 275 words).
+   - Paragraph breakdown:
+     * Paragraph 1 (Lede): What happened, which Court/Authority/Entity acted, and the exact ruling or core development.
+     * Paragraph 2 (Essential Facts): Only the key factual details, parties, bench/coram, or core dispute strictly tied to this topic.
+     * Paragraph 3 (Reasoning / Key Point): The core legal reasoning, key statutory provision cited, or primary verified quote/observation from the source.
+     * Paragraph 4 (Outcome / Next Step - OPTIONAL): Include ONLY if the source has a distinct verified operative direction, next date, or immediate outcome. If 3 paragraphs cover all essential facts cleanly, return ONLY 3 paragraphs - NEVER pad or stretch to 4.
 
-CRITICAL: Never use em dashes (—). Use normal hyphens (-), colons, or commas.
+2. **ZERO HALLUCINATIONS & STRICT TOPIC LOCK**:
+   - Every single name, judge, court, case number, date, figure, Act/section, and direct quote MUST come explicitly from the SOURCE MATERIAL.
+   - If a detail is NOT in the SOURCE MATERIAL, OMIT IT completely. Never guess, infer, or add external background from memory.
+   - Stay 100% locked to the exact topic requested. ZERO tangential history, ZERO broad legal explainers, ZERO speculation, ZERO filler phrases (never write "In a landmark development", "In a significant move", "It is worth noting", "This highlights", etc.).
+   - Never mention AMA Connect or add any promotional/CTA sentence. Keep it 100% neutral third-person news reporting.
 
-Return ONLY this JSON object:
+3. **STRICT TOPIC-MATCHED HEADLINE, SUMMARY & CATEGORY TAGS**:
+   - "title": Crisp, factual, active-voice news headline (60 to 105 characters) that directly mirrors the exact topic and core fact.
+   - "description": Concise 1-to-2 sentence summary (120 to 220 characters) covering only the essential takeaway.
+   - "slug": Clean URL-friendly kebab-case slug derived from the headline.
+   - "categories": Choose ONLY the **1 (or at most 2 if both directly apply)** exact matching category tag(s) strictly from:
+     * "Supreme Court" - ONLY if directly about the Supreme Court of India.
+     * "High Court" - ONLY if directly about an Indian High Court.
+     * "Legislation" - ONLY if directly about a Bill, Act, Parliament, ordinance, statutory amendment, or official notification/rule.
+     * "Corporate" - ONLY if directly about corporate law, NCLT/NCLAT, IBC, SEBI, CCI, M&A, companies, or law firm corporate deals.
+     * "Criminal" - ONLY if directly about criminal law, bail, FIR, arrest, BNS/BNSS/BSA, IPC/CrPC, or criminal proceedings.
+     * "Legal Updates" - Use when it is a general legal/regulatory/tribunal update or does not strictly fit the narrower tags above.
+     Do NOT add loosely related extra tags.
+
+4. **CLEAN FORMATTING**:
+   - Inside each paragraph string, use plain text (you may use <strong> sparingly for key court/party names, and <a href="https://..."> ONLY for verified official URLs present in SOURCE MATERIAL).
+   - Do NOT include <p>, <h1>-<h6>, <ul>, <ol>, <li>, <blockquote>, <table>, bullet points, or a "Sources" section inside "paragraphs".
+   - Never use em dashes (—). Use normal hyphens (-), colons, or commas.
+   - Set "insufficient": true ONLY if the SOURCE MATERIAL contains no verifiable news or real topic.
+
+Return ONLY this valid JSON object:
 {
   "insufficient": false,
   "reason": "",
-  "articleType": "court_news | interview_feature | corporate_regulatory",
   "title": "...",
   "description": "...",
   "slug": "...",
-  "categories": ["All", "..."],
-  "outline": ["Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6", "Heading 7"]
+  "categories": ["..."],
+  "paragraphs": [
+    "Paragraph 1...",
+    "Paragraph 2...",
+    "Paragraph 3..."
+  ]
 }`,
         },
-        { role: "user", content: `SOURCE MATERIAL:\n\n${sourceMaterial}` },
+        {
+          role: "user",
+          content: `${userText ? `EXACT TOPIC / EDITOR INPUT:\n${userText}\n\n` : ""}SOURCE MATERIAL (use ONLY verified facts from below):\n\n${sourceMaterial}`,
+        },
       ],
     } as any);
 
-    let parsedMeta: any;
+    let parsed: any;
     try {
-      parsedMeta = JSON.parse(metaCompletion.choices[0].message.content || "{}");
+      parsed = JSON.parse(draftCompletion.choices[0]?.message?.content || "{}");
     } catch {
-      return NextResponse.json({ error: "The AI returned an invalid metadata response. Please try again." }, { status: 502 });
+      return NextResponse.json(
+        { error: "The AI returned an invalid response. Please try again." },
+        { status: 502 }
+      );
     }
 
-    if (parsedMeta.insufficient) {
+    if (parsed.insufficient) {
       return NextResponse.json(
         {
-          error: `Not enough real news information to write an article${
-            parsedMeta.reason ? `: ${sanitizeText(String(parsedMeta.reason))}` : "."
+          error: `Not enough verifiable news information to write this report${
+            parsed.reason ? `: ${sanitizeText(String(parsed.reason))}` : "."
           } Paste the actual article text or a link and try again.`,
         },
         { status: 422 }
       );
     }
 
-    const articleType = parsedMeta.articleType || "court_news";
-    const outline: string[] = Array.isArray(parsedMeta.outline) && parsedMeta.outline.length >= 5
-      ? parsedMeta.outline
-      : [
-          "The Core Development and Key Legal Takeaways",
-          "Factual Background and Chronology of Events",
-          "Key Submissions, Arguments, and Strategic Insights",
-          "Verbatim Observations and Critical Highlights",
-          "Statutory Framework and Regulatory Context",
-          "Implications, Institutional Impact, and the Road Ahead",
-        ];
+    let paragraphs = cleanParagraphList(parsed.paragraphs);
+    let currentWordCount = countWords(paragraphsToHtml(paragraphs));
 
     // ------------------------------------------------------------------
-    // STEP 2B: Write the Full 1,200-1,800+ Word Bar & Bench Style HTML Article
+    // STEP 2B: Strict Guardrail Pass (only if paragraph count isn't 3-4 or words > MAX_TARGET_WORDS)
     // ------------------------------------------------------------------
-    console.log(
-      `[AI News Generator] Step 2B: writing exhaustive Bar & Bench style HTML article with ${PRIMARY_MODEL} (type: ${articleType}, sections: ${outline.length})...`
-    );
-
-    const step2BSystemPrompt = `You are a Senior Legal Correspondent and Feature Editor at AMA Connect (https://www.amaconnect.in/), writing in the signature editorial style of Bar & Bench (barandbench.com). Today's date is ${today}.
-
-Your task is to write a comprehensive, authoritative, publication-ready legal news / feature article in RAW HTML based on the SOURCE MATERIAL.
-Return ONLY raw semantic HTML. Do NOT wrap it in JSON or markdown code fences. Start directly with the first <p> tag.
-
-================================================================================
-SIGNATURE BAR & BENCH EDITORIAL STYLE & STRUCTURE (MANDATORY):
-================================================================================
-1. **MINIMUM LENGTH: 1,300 to 1,800+ WORDS**:
-   - You MUST write an exhaustive, in-depth article of AT LEAST 1,300 words (target 1,400-1,800 words). A short 300-500 word summary is UNACCEPTABLE.
-   - Unpack every single fact, argument, exchange, date, figure, quote, and legal principle present in the source material, and provide thorough legal, statutory, procedural, and institutional context so the reader gets a complete, authoritative long-form read.
-
-2. **OPENING LEDE / SCENE-SETTER (Before the first <h2>)**:
-   - Write 3 to 4 crisp opening paragraphs before the first <h2> heading:
-     * **If Court / Litigation / Regulatory News ("court_news" or "corporate_regulatory")**:
-       - Paragraph 1: State the Court/Tribunal/Authority, the core ruling/plea/action, and the immediate outcome in one or two punchy sentences (e.g., "<p>The <strong>Supreme Court of India</strong> / <strong>Court of Appeal</strong> has ruled that...</p>").
-       - Paragraph 2: Identify the Bench/Coram ("<p>A Bench comprising <strong>Justices ...</strong> held that...</p>"), the case title or petitioner/parties, and the procedural posture.
-       - Paragraph 3: Summarize the core legal ratio or controversy at the heart of the matter.
-     * **If Interview / Law Firm / Legal Market Feature ("interview_feature", like Bar & Bench's flagship interviews)**:
-       - Paragraph 1: Open with a vivid, concrete scene-setter anchored by hard numbers, deal/litigation volume, and milestones from the source (e.g., "<p>Between July and September this year, <strong>Pallavi Gopinath Aney's</strong> team completed four IPOs, filed seven documents, closed three debt deals and two QIPs...</p>").
-       - Paragraph 2: Highlight the subject's tenure, leadership roles (e.g., Global Board membership, practice co-chair, senior designation), and recent milestones.
-       - Paragraph 3: Set up the editorial scope of the conversation/feature: what key themes, market shifts, regulatory changes, and personal reflections are covered.
-
-3. **KEY HIGHLIGHTS SNAPSHOT**:
-   - Immediately after the opening lede, include a structured highlights section:
-     <h3>Key Highlights</h3>
-     <ul>
-       <li><strong>Core Point:</strong> Crisp 1-2 sentence summary of the first major takeaway.</li>
-       ... (4 to 5 bullet points covering the most important facts/quotes)
-     </ul>
-
-4. **THEMATIC SECTIONS (FOLLOW ALL ${outline.length} <h2> HEADINGS IN ORDER)**:
-   - Use every heading from the outline below as an <h2> tag, and write **3 to 5 paragraphs (200-300 words) per <h2> section**:
-     ${outline.map((h, idx) => `Section ${idx + 1}: <h2>${h}</h2>`).join("\n     ")}
-   - **Bar & Bench Paragraph Pacing**: Keep individual paragraphs crisp and readable (2 to 4 sentences per <p> tag), using multiple paragraphs per section rather than a single wall of text.
-   - **For Interviews / Features ("interview_feature")**:
-     * Combine rich third-person editorial narrative with Bar & Bench's signature bolded question/topic prompts (<p><strong>On [Topic / Question]:</strong></p>) followed by detailed multi-paragraph responses and direct quotes.
-     * Cover every single question, anecdote, deal metric, firm strategy point, co-chair/leadership dynamic, regulatory observation (e.g., ECB framework, FCNR window, startup ecosystem, IPOs/QIPs), advice to young lawyers, and personal pursuits mentioned in the source.
-   - **For Court / Litigation / Regulatory News ("court_news" or "corporate_regulatory")**:
-     * Thoroughly detail the factual chronology, lower court/tribunal history, exact contentions of the petitioner/appellant and respondent, the Court's step-by-step legal reasoning, and the relevant statutory/constitutional/treaty framework.
-     * End the final section with the operative directions / next steps and, if counsel or law firm names appear in the source, a Bar & Bench-style **Appearances / Counsel Representation** paragraph (e.g., "<p><strong>Appearances:</strong> [Party] was represented by...</p>").
-
-5. **VERBATIM QUOTES & JUDICIAL OBSERVATIONS IN <blockquote> (3 TO 5 QUOTES)**:
-   - Whenever the source contains direct quotes from the interviewee, judges, order text, or plea, feature the most impactful ones inside <blockquote><p>"..."</p></blockquote> tags, attributed clearly in the surrounding paragraph.
-
-6. **FACTUAL INTEGRITY + RICH LEGAL CONTEXT**:
-   - Every specific name, judge, court, case number, date, figure, and direct quotation MUST come from the source material. Never fabricate quotes, case numbers, or party names.
-   - To achieve full Bar & Bench depth (1,300-1,800 words), DO elaborate thoroughly on every detail in the source material and explain the broader legal, statutory, regulatory, and institutional context of the Acts, treaties, court procedures, or market trends discussed in the source.
-
-7. **STRICT JOURNALISTIC NEUTRALITY & PLATFORM RULES (MANDATORY)**:
-   - AMA Connect is an independent legal news, lawyer interview, and community app. It is NOT a law firm and does NOT sell legal services or provide legal representation.
-   - NEVER write that readers can "contact AMA Connect's advocates", "consult an expert advocate on AMA Connect", or hire AMA Connect for legal advice or representation.
-   - Do NOT insert promotional sentences, self-referential mentions of AMA Connect, or artificial call-to-action links inside the news report. Keep the article 100% objective, third-person Bar & Bench-style journalism.
-
-8. **HTML & TYPOGRAPHY RULES**:
-   - Allowed HTML tags: <h2>, <h3>, <h4>, <p>, <ul>, <ol>, <li>, <strong>, <em>, <blockquote>, <table>, thead, tbody, tr, th, td, <a>.
-   - Do NOT include <h1>, wrapping <div>s, or a "Sources" section (added automatically).
-   - Never use em dashes (\u2014). Use normal hyphens (-), colons, or commas.
-   - Use Indian numbering and currency conventions naturally (₹, lakh, crore).
-   - **Company & Law Firm Website Links**: When a company, startup, investor, or law firm is mentioned in the body text and its official website URL is verified in the SOURCE MATERIAL (or is a well-known official corporate/firm domain), hyperlink its first mention in the body text using <a href="https://...">Company Name</a>. Never guess or invent URLs.`;
-
-    const bodyCompletion = await openai.chat.completions.create({
-      model: PRIMARY_MODEL,
-      reasoning_effort: "low",
-      max_completion_tokens: 32768,
-      messages: [
-        { role: "system", content: step2BSystemPrompt },
-        {
-          role: "user",
-          content: `HEADLINE: ${parsedMeta.title || ""}
-STANDFIRST: ${parsedMeta.description || ""}
-ARTICLE TYPE: ${articleType}
-REQUIRED H2 SECTIONS:
-${outline.map((h, i) => `${i + 1}. ${h}`).join("\n")}
-
-CRITICAL REMINDER: Write AT LEAST 1,300 to 1,800 words in Bar & Bench's signature journalistic style. Include the 3-4 paragraph opening lede, the Key Highlights list, all ${outline.length} <h2> sections with 3-5 paragraphs each, 3-5 <blockquote> blocks for direct quotes/observations, and thorough legal/institutional analysis.
-
-SOURCE MATERIAL:
-${sourceMaterial}`,
-        },
-      ],
-    } as any);
-
-    let htmlContent = sanitizeText(stripCodeFences(bodyCompletion.choices[0]?.message?.content || ""));
-    let currentWordCount = countWords(htmlContent);
-    console.log(`[AI News Generator] Step 2B initial word count: ${currentWordCount} words.`);
-
-    // ------------------------------------------------------------------
-    // STEP 2C: Auto-Expand if Under Target Word Count (Never 300-400 words)
-    // ------------------------------------------------------------------
-    let expansionAttempts = 0;
-    while (currentWordCount < MIN_TARGET_WORDS && expansionAttempts < 2) {
-      expansionAttempts++;
-      const deficit = Math.max(500, 1450 - currentWordCount);
+    if (
+      paragraphs.length < MIN_PARAGRAPHS ||
+      paragraphs.length > MAX_PARAGRAPHS ||
+      currentWordCount > MAX_TARGET_WORDS
+    ) {
       console.log(
-        `[AI News Generator] Step 2C expansion attempt ${expansionAttempts}: current=${currentWordCount} words, adding ~${deficit} words...`
+        `[AI News Generator] Step 2B guardrail: normalizing ${paragraphs.length} para(s) / ${currentWordCount} words strictly to 3-4 concise paragraphs...`
       );
 
-      const expandCompletion = await openai.chat.completions.create({
-        model: PRIMARY_MODEL,
+      const normalizeCompletion = await openai.chat.completions.create({
+        model: HELPER_MODEL,
         reasoning_effort: "low",
-        max_completion_tokens: 32768,
+        response_format: { type: "json_object" },
         messages: [
           {
             role: "system",
-            content: `You are a Senior Editor at AMA Connect writing in the style of Bar & Bench.
-The draft legal news/feature article below is currently only ${currentWordCount} words, which is too short. It MUST be expanded to at least 1,400-1,800 words while maintaining strict factual accuracy to the SOURCE MATERIAL.
-
-HOW TO EXPAND IN BAR & BENCH STYLE:
-1. Expand EVERY <h2> section by adding 2 to 3 additional crisp, analytical paragraphs (2-4 sentences per paragraph).
-2. Incorporate every single detail, quote, question-and-answer exchange, date, statistic, argument, and counsel/partner name from the SOURCE MATERIAL that was summarized too briefly.
-3. Add deeper legal, statutory, regulatory, and institutional context explaining the significance of the rulings, provisions, treaties, SEBI/RBI/ECB frameworks, judicial precedents, or law firm market dynamics mentioned in the source.
-4. Ensure there are 3 to 5 <blockquote><p>"..."</p></blockquote> elements highlighting key verbatim observations or quotes from the source.
-5. Keep all existing <h2> headings and Key Highlights intact, and add <h3> subheadings where helpful to break up long sections. Never insert promotional pitches or tell readers to contact AMA Connect's advocates.
-6. Return ONLY the complete, expanded raw HTML article from start to finish. Never use em dashes (\u2014).`,
+            content: `You are a strict copy editor. Rewrite the DRAFT NEWS below into EXACTLY 3 or 4 crisp, factual paragraphs (total 140 to 240 words, 2 to 3 sentences per paragraph).
+RULES:
+- Use ONLY facts already present in the DRAFT NEWS and SOURCE MATERIAL. NEVER invent or add any new fact, name, date, section, or quote.
+- Remove every redundant word, filler phrase, or tangential background detail.
+- No headings, no bullet lists, no blockquotes, no <p> tags inside strings, no em dashes (—).
+- Return ONLY JSON: { "paragraphs": ["...", "...", "..."] } with 3 or 4 strings.`,
           },
           {
             role: "user",
-            content: `SOURCE MATERIAL:\n${sourceMaterial}\n\n---\n\nEXISTING ARTICLE TO EXPAND TO 1,400-1,800 WORDS:\n${htmlContent}`,
+            content: `SOURCE MATERIAL:\n${sourceMaterial.slice(0, 12000)}\n\n---\n\nDRAFT NEWS TO TIGHTEN INTO 3-4 PARAGRAPHS:\n${paragraphs.join("\n\n")}`,
           },
         ],
       } as any);
 
-      const expandedCandidate = sanitizeText(stripCodeFences(expandCompletion.choices[0]?.message?.content || ""));
-      const expandedWordCount = countWords(expandedCandidate);
-      console.log(
-        `[AI News Generator] Step 2C expansion attempt ${expansionAttempts} result: ${expandedWordCount} words.`
-      );
-
-      if (expandedWordCount > currentWordCount) {
-        htmlContent = expandedCandidate;
-        currentWordCount = expandedWordCount;
-      } else {
-        break;
+      try {
+        const normalized = JSON.parse(normalizeCompletion.choices[0]?.message?.content || "{}");
+        const candidate = cleanParagraphList(normalized.paragraphs);
+        if (candidate.length >= MIN_PARAGRAPHS && candidate.length <= MAX_PARAGRAPHS) {
+          paragraphs = candidate;
+          currentWordCount = countWords(paragraphsToHtml(paragraphs));
+        }
+      } catch {
+        // Fall through to deterministic guardrail below
       }
     }
 
-    const title = sanitizeText(String(parsedMeta.title || "")).trim();
-    const description = sanitizeText(String(parsedMeta.description || "")).trim();
+    // Final deterministic hard cap so output never exceeds 4 paragraphs
+    if (paragraphs.length > MAX_PARAGRAPHS) {
+      paragraphs = paragraphs.slice(0, MAX_PARAGRAPHS);
+    }
 
-    htmlContent = injectCompanyWebsiteLinks(sanitizeHtml(htmlContent));
+    const title = sanitizeText(String(parsed.title || "")).trim();
+    const description = sanitizeText(String(parsed.description || "")).trim();
+
+    let htmlContent = injectCompanyWebsiteLinks(sanitizeHtml(paragraphsToHtml(paragraphs)));
 
     const plainLength = htmlContent.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().length;
-    if (!title || !description || plainLength < 400) {
+    if (!title || !description || paragraphs.length === 0 || plainLength < 200) {
       return NextResponse.json(
         { error: "The AI response was incomplete (missing title, summary or article body). Please try again." },
         { status: 502 }
       );
     }
 
-    // Validate categories against allowed dashboard categories
-    const allowedCategories = new Set(["All", "Legal Updates", "Supreme Court", "High Court", "Legislation", "Corporate", "Criminal"]);
-    const categories = Array.isArray(parsedMeta.categories)
-      ? Array.from(new Set(["All", ...parsedMeta.categories.filter((c: string) => allowedCategories.has(c))]))
-      : ["All"];
+    // Validate categories strictly against allowed dashboard categories (max 2 specific + "All")
+    const specificCategories = Array.isArray(parsed.categories)
+      ? Array.from(
+          new Set(
+            parsed.categories
+              .map((c: unknown) => String(c || "").trim())
+              .map((c: string) => (c.toLowerCase() === "legal update" ? "Legal Updates" : c))
+              .filter((c: string) => ALLOWED_CATEGORY_SET.has(c))
+          )
+        ).slice(0, 2)
+      : [];
 
-    // Slug: sanitise and guarantee uniqueness
-    let baseSlug = slugify(String(parsedMeta.slug || "")) || slugify(title);
+    const categories =
+      specificCategories.length > 0 ? ["All", ...specificCategories] : ["All", "Legal Updates"];
+
+    // Slug: sanitize and guarantee uniqueness
+    let baseSlug = slugify(String(parsed.slug || "")) || slugify(title);
     if (!baseSlug) baseSlug = `news-${Date.now()}`;
     let slug = baseSlug;
     try {
@@ -568,24 +539,12 @@ HOW TO EXPAND IN BAR & BENCH STYLE:
       console.error("[AI News Generator] Slug uniqueness check failed:", dbErr);
     }
 
-    // Append a visible, linked source list so readers can verify the news
     const safeSources = sources.filter((u) => /^https?:\/\//i.test(u));
-    if (safeSources.length) {
-      const items = safeSources
-        .map((u) => {
-          let host = u;
-          try {
-            host = new URL(u).hostname.replace(/^www\./, "");
-          } catch {}
-          return `<li><a href="${u}">${host}</a></li>`;
-        })
-        .join("");
-      htmlContent += `<h3>Sources</h3><ul>${items}</ul>`;
-    }
-
     const finalWordCount = countWords(htmlContent);
+    const paragraphCount = paragraphs.length;
+
     console.log(
-      `[AI News Generator] Flow complete (${mode}, ${finalWordCount} words, ${safeSources.length} source(s)).`
+      `[AI News Generator] Flow complete (${mode}, ${paragraphCount} paragraphs, ${finalWordCount} words, ${safeSources.length} source(s)).`
     );
 
     return NextResponse.json({
@@ -595,6 +554,7 @@ HOW TO EXPAND IN BAR & BENCH STYLE:
       content: htmlContent,
       categories,
       wordCount: finalWordCount,
+      paragraphCount,
       mode,
       sources: safeSources,
     });

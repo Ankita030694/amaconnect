@@ -80,12 +80,12 @@ export default function HomepageNewsGlassCards() {
   }
 
   // Get current 3 articles to display (wrap around if needed)
-  const displayedArticles = allArticles.length > 3 
+  const displayedArticles = allArticles.length > 3
     ? [
-        allArticles[currentIndex % allArticles.length],
-        allArticles[(currentIndex + 1) % allArticles.length],
-        allArticles[(currentIndex + 2) % allArticles.length]
-      ]
+      allArticles[currentIndex % allArticles.length],
+      allArticles[(currentIndex + 1) % allArticles.length],
+      allArticles[(currentIndex + 2) % allArticles.length]
+    ]
     : allArticles;
 
   return (
@@ -107,55 +107,47 @@ export default function HomepageNewsGlassCards() {
               href={story.slug ? `/news/${story.slug}` : (story.url || '#')}
               target={story.slug ? undefined : "_blank"}
               rel={story.slug ? undefined : "noopener noreferrer"}
-              className="group relative block w-full rounded-[20px] overflow-hidden shadow-[0_8px_30px_rgba(0,0,0,0.06)] hover:shadow-[0_12px_40px_rgba(0,0,0,0.12)] hover:-translate-y-1 transition-all duration-300 h-[160px] sm:h-[180px]"
+              className="group flex flex-col w-full rounded-[20px] overflow-hidden bg-white border border-[#E8E4DE] shadow-[0_8px_30px_rgba(0,0,0,0.06)] hover:shadow-[0_12px_40px_rgba(0,0,0,0.12)] hover:-translate-y-1 transition-all duration-300"
             >
-              {/* Base Image */}
-              <div className="absolute inset-0 bg-[#1E1E1E]">
-                {hasImage && (
+              {/* Full 16:9 Uncropped Poster Image Frame (No Overlays Covering Logos/Headline) */}
+              <div className="w-full aspect-[16/9] bg-[#FAF8F3] border-b border-[#E8E4DE] overflow-hidden flex items-center justify-center">
+                {hasImage ? (
                   <img
                     src={story.urlToImage}
                     alt={story.title}
                     onError={() => handleImageError(story.urlToImage)}
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                    className="w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.02]"
                   />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-[#FAF6EE] to-[#EFE5D1] flex items-center justify-center text-xs font-bold text-[#9A8C78]">
+                    AMA Connect News
+                  </div>
                 )}
               </div>
 
-              {/* Bottom-heavy gradient to ensure text readability */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-
-              {/* Card Content Layout */}
-              <div className="relative z-10 flex flex-col justify-end h-full p-2 sm:p-3">
-                
-                {/* Glass Panel */}
-                <div className="w-full rounded-[14px] bg-white/5 backdrop-blur-[2px] border border-white/10 p-3 sm:p-4 shadow-[0_8px_32px_rgba(0,0,0,0.2)]">
-                  
-                  <div>
-                    {/* LATEST Pill */}
-                    <div className="inline-block bg-[#C9A227] rounded-[6px] px-[8px] py-[3px] mb-2">
-                      <span className="text-white text-[9px] font-bold uppercase tracking-[0.1em]" style={{ fontFamily: "'Inter', sans-serif" }}>LATEST</span>
-                    </div>
-
-                    {/* Headline */}
-                    <h4 className="text-[13px] sm:text-[14px] font-medium text-white leading-[1.3] line-clamp-2" style={{ fontFamily: "'Playfair Display', serif" }}>
-                      {story.title}
-                    </h4>
-                  </div>
-                  
-                  <div className="mt-2">
-                    {/* Footer */}
-                    <div className="flex items-center gap-2">
-                      <div className="w-5 h-5 rounded-full bg-white/10 border border-white/5 flex items-center justify-center shrink-0">
-                        <span className="text-[10px] font-semibold text-[#C9A227]" style={{ fontFamily: "'Inter', sans-serif" }}>{story.source?.[0] || 'N'}</span>
-                      </div>
-                      <div className="flex items-center text-[10px] font-medium" style={{ fontFamily: "'Inter', sans-serif" }}>
-                        <span className="text-white/90 truncate max-w-[100px]">{story.source || 'News Source'}</span>
-                        <span className="text-white/40 mx-2">•</span>
-                        <span className="text-white/70 flex-shrink-0">{timeAgo(story.publishedAt)}</span>
-                      </div>
-                    </div>
+              {/* Clean Below-Image Card Info */}
+              <div className="flex flex-col justify-between flex-1 p-3.5 sm:p-4 bg-white">
+                <div>
+                  <div className="inline-block bg-[#C9A227] rounded-[6px] px-[8px] py-[2.5px] mb-2">
+                    <span className="text-white text-[9px] font-bold uppercase tracking-[0.1em]" style={{ fontFamily: "'Inter', sans-serif" }}>LATEST</span>
                   </div>
 
+                  <h4 className="text-[13px] sm:text-[14px] font-bold text-[#2D2219] group-hover:text-[#B8860B] transition-colors leading-[1.35] line-clamp-2" style={{ fontFamily: "'Playfair Display', serif" }}>
+                    {story.title}
+                  </h4>
+                </div>
+
+                <div className="mt-3 pt-2.5 border-t border-gray-100">
+                  <div className="flex items-center gap-2">
+                    <div className="w-5 h-5 rounded-full bg-[#FAF6EC] border border-[#E9DFCA] flex items-center justify-center shrink-0">
+                      <span className="text-[10px] font-bold text-[#B8860B]" style={{ fontFamily: "'Inter', sans-serif" }}>{story.source?.[0] || 'A'}</span>
+                    </div>
+                    <div className="flex items-center text-[10px] font-medium" style={{ fontFamily: "'Inter', sans-serif" }}>
+                      <span className="text-[#413832] truncate max-w-[120px] font-semibold">{story.source || 'AMA Connect'}</span>
+                      <span className="text-gray-300 mx-1.5">•</span>
+                      <span className="text-gray-500 flex-shrink-0">{timeAgo(story.publishedAt)}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </Link>

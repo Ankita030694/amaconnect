@@ -41,6 +41,10 @@ const getInterviews = async () => {
     return sorted;
   } catch (error) {
     console.error("Error fetching lawyer interviews on server:", error);
+    // In local dev without MONGODB_URI, allow the page to render with empty data.
+    if (!process.env.MONGODB_URI && process.env.NODE_ENV !== "production") {
+      return [];
+    }
     // Throw rather than return nothing: a failed refresh then keeps serving the last good cached page.
     throw error;
   }

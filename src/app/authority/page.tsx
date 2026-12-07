@@ -4,15 +4,27 @@ import dbConnect from "@/lib/dbConnect";
 import { Blog, LawyerInterview, Contact, DraftPayment } from "@/lib/models";
 
 export default async function AuthorityDashboard() {
-  await dbConnect();
+  let blogsCount = 0;
+  let interviewsCount = 0;
+  let contactsCount = 0;
+  let draftPaymentsCount = 0;
 
-  // Fetch counts from database
-  const [blogsCount, interviewsCount, contactsCount, draftPaymentsCount] = await Promise.all([
-    Blog.countDocuments(),
-    LawyerInterview.countDocuments(),
-    Contact.countDocuments(),
-    DraftPayment.countDocuments()
-  ]);
+  try {
+    await dbConnect();
+
+    // Fetch counts from database
+    [blogsCount, interviewsCount, contactsCount, draftPaymentsCount] = await Promise.all([
+      Blog.countDocuments(),
+      LawyerInterview.countDocuments(),
+      Contact.countDocuments(),
+      DraftPayment.countDocuments()
+    ]);
+  } catch (error) {
+    if (process.env.MONGODB_URI || process.env.NODE_ENV === "production") {
+      throw error;
+    }
+    console.error("[AuthorityDashboard] Skipping DB counts without MONGODB_URI in dev:", error);
+  }
 
   const totalLeads = contactsCount + draftPaymentsCount;
 

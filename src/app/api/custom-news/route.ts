@@ -56,6 +56,9 @@ export async function POST(request: Request) {
       categories,
       isPinned,
       order,
+      isCollaboration,
+      collaboratorName,
+      collaboratorLogo,
     } = body;
 
     if (!title || !description || !urlToImage) {
@@ -96,6 +99,9 @@ export async function POST(request: Request) {
       categories: normalizeCategories(categories),
       isPinned: Boolean(isPinned),
       order: Number(order) || 1,
+      isCollaboration: Boolean(isCollaboration),
+      collaboratorName: Boolean(isCollaboration) ? String(collaboratorName || "").trim() : "",
+      collaboratorLogo: Boolean(isCollaboration) ? String(collaboratorLogo || "").trim() : "",
     });
 
     const savedArticle = await newArticle.save();
