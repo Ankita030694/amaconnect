@@ -1,4 +1,4 @@
-import sharp, { type OverlayOptions } from "sharp";
+import sharp from "sharp";
 
 export const POSTER_WIDTH = 1200;
 export const POSTER_HEIGHT = 675;
@@ -561,7 +561,7 @@ export async function composeNewsPoster(
   const framedIllustration = await prepareFramedIllustration(options.illustrationBuffer);
 
   // 8. Composite all layers cleanly onto 1200x675 canvas
-  const layers: OverlayOptions[] = [
+  const layers: Parameters<ReturnType<typeof sharp>["composite"]>[0] = [
     { input: framedIllustration, left: ILLUSTRATION_X, top: ILLUSTRATION_Y },
     { input: amaLogoBuffer, left: Math.max(LEFT_X, amaX), top: amaY },
   ];
