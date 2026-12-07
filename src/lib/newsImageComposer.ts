@@ -1,25 +1,22 @@
-import sharp from "sharp";
+import React from "react";
+import { ImageResponse } from "next/og";
 
 export const POSTER_WIDTH = 1200;
 export const POSTER_HEIGHT = 675;
 
-const ILLUSTRATION_SIZE = 448;
-const ILLUSTRATION_X = 696;
-const ILLUSTRATION_Y = 114;
-
-const LEFT_X = 62;
-const LEFT_MAX_WIDTH = 602;
-
-const FONT_STACK =
-  "'DejaVu Sans', 'Liberation Sans', 'Segoe UI', Arial, Helvetica, sans-serif";
+const ILLUSTRATION_BOX_SIZE = 448;
 
 export interface ComposeNewsPosterOptions {
   headline: string;
   category?: string;
   illustrationBuffer?: Buffer | null;
+  illustrationMimeType?: string;
   isCollaboration?: boolean;
   collaboratorName?: string;
   collaboratorLogoBuffer?: Buffer | null;
+  collaboratorLogoMimeType?: string;
+  collaboratorLogoWidth?: number;
+  collaboratorLogoHeight?: number;
 }
 
 export interface ComposeNewsPosterResult {
@@ -29,168 +26,141 @@ export interface ComposeNewsPosterResult {
   height: number;
 }
 
-function escapeXml(text: string): string {
-  return (text || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+export interface DetectedImageInfo {
+  mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/svg+xml" | "image/webp";
+  width: number;
+  height: number;
 }
 
-function cleanHeadlineText(raw: string): string {
+/**
+ * Pure-JS image magic-byte & dimension detector (zero native sharp dependency).
+ * Supports PNG, JPEG, GIF, SVG, and WebP.
+ */
+export function detectImageBufferInfo(buf: Buffer): DetectedImageInfo | null {
+  if (!buf || buf.length < 12) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) {
+      return { mimeType: "image/png", width, height };
+    }
+  }
+
+  // GIF: GIF87a / GIF89a
+  if (
+    buf.length >= 10 &&
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38
+  ) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    if (width > 0 && height > 0) {
+      return { mimeType: "image/gif", width, height };
+    }
+  }
+
+  // JPEG: FF D8 FF -> scan SOF markers for dimensions
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset++;
+        continue;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) offset++;
+      if (offset >= buf.length) break;
+      const marker = buf[offset++];
+      // Standalone markers without length
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
+        continue;
+      }
+      if (offset + 2 > buf.length) break;
+      const segmentLen = buf.readUInt16BE(offset);
+      if (segmentLen < 2) break;
+      // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && offset + 7 <= buf.length) {
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        if (width > 0 && height > 0) {
+          return { mimeType: "image/jpeg", width, height };
+        }
+      }
+      offset += segmentLen;
+    }
+    // Valid JPEG even if SOF wasn't parsed (fallback square assumption)
+    return { mimeType: "image/jpeg", width: 512, height: 512 };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.length >= 30 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X") {
+      const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      if (width > 0 && height > 0) return { mimeType: "image/webp", width, height };
+    } else if (chunk === "VP8 " && buf.length >= 30) {
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      if (width > 0 && height > 0) return { mimeType: "image/webp", width, height };
+    } else if (chunk === "VP8L" && buf.length >= 25) {
+      const b0 = buf[21];
+      const b1 = buf[22];
+      const b2 = buf[23];
+      const b3 = buf[24];
+      const width = 1 + (((b1 & 0x3f) << 8) | b0);
+      const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+      if (width > 0 && height > 0) return { mimeType: "image/webp", width, height };
+    }
+    return { mimeType: "image/webp", width: 256, height: 256 };
+  }
+
+  // SVG text check
+  const headStr = buf.subarray(0, Math.min(buf.length, 512)).toString("utf8").trim();
+  if (/^(?:<\?xml[\s\S]*?)?<svg\b/i.test(headStr)) {
+    const wMatch = headStr.match(/\bwidth=["'](\d+(?:\.\d+)?)/i);
+    const hMatch = headStr.match(/\bheight=["'](\d+(?:\.\d+)?)/i);
+    const vbMatch = headStr.match(/\bviewBox=["'][\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)["']/i);
+    const width = Math.round(
+      parseFloat(wMatch?.[1] || vbMatch?.[1] || "200")
+    );
+    const height = Math.round(
+      parseFloat(hMatch?.[1] || vbMatch?.[2] || "200")
+    );
+    if (width > 0 && height > 0) {
+      return { mimeType: "image/svg+xml", width, height };
+    }
+  }
+
+  return null;
+}
+
+function cleanText(raw: string): string {
   return (raw || "")
     .replace(/\u2014|\u2013|—/g, "-")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/**
- * Conservative character width estimator (with extra safety margin so librsvg/pango
- * never clips text at the right boundary on any OS font fallback).
- */
-function estimateTextWidth(text: string, fontSize: number, bold = true): number {
-  let units = 0;
-  for (const ch of text) {
-    if ("ilI1.,:;'|!()[]".includes(ch)) units += 0.36;
-    else if (ch === " ") units += 0.32;
-    else if ("fjrt-/".includes(ch)) units += 0.44;
-    else if ("mwMWG@%".includes(ch)) units += 0.90;
-    else if (ch >= "A" && ch <= "Z") units += 0.72;
-    else if (ch >= "0" && ch <= "9") units += 0.64;
-    else units += 0.59;
-  }
-  const weightBoost = bold ? 1.07 : 1.0;
-  const safetyBuffer = 1.08;
-  return units * fontSize * weightBoost * safetyBuffer;
-}
-
-function wrapTextToWidth(
-  text: string,
-  maxWidth: number,
-  fontSize: number,
-  maxLines: number,
-  bold = true
-): { lines: string[]; truncated: boolean } {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return { lines: [], truncated: false };
-
-  const lines: string[] = [];
-  let current = "";
-  let truncated = false;
-
-  for (let i = 0; i < words.length; i++) {
-    let word = words[i];
-
-    // If a single long word exceeds maxWidth, split it safely rather than clipping
-    if (estimateTextWidth(word, fontSize, bold) > maxWidth) {
-      if (current) {
-        lines.push(current);
-        current = "";
-        if (lines.length >= maxLines) {
-          truncated = true;
-          break;
-        }
-      }
-      let chunk = "";
-      for (const ch of word) {
-        if (estimateTextWidth(chunk + ch, fontSize, bold) > maxWidth && chunk) {
-          lines.push(chunk);
-          chunk = ch;
-          if (lines.length >= maxLines) {
-            truncated = true;
-            break;
-          }
-        } else {
-          chunk += ch;
-        }
-      }
-      if (truncated) break;
-      current = chunk;
-      continue;
-    }
-
-    const candidate = current ? `${current} ${word}` : word;
-    if (estimateTextWidth(candidate, fontSize, bold) <= maxWidth) {
-      current = candidate;
-    } else {
-      if (current) lines.push(current);
-      if (lines.length >= maxLines) {
-        truncated = true;
-        current = "";
-        break;
-      }
-      current = word;
-    }
-  }
-
-  if (current && lines.length < maxLines) {
-    lines.push(current);
-  } else if (current) {
-    truncated = true;
-  }
-
-  if (truncated && lines.length > 0) {
-    let last = lines[lines.length - 1];
-    while (last.length > 3 && estimateTextWidth(`${last}...`, fontSize, bold) > maxWidth) {
-      last = last.slice(0, -1).trimEnd();
-    }
-    lines[lines.length - 1] = `${last.replace(/[,.;:-]+$/, "")}...`;
-  }
-
-  return { lines, truncated };
-}
-
-function fitHeadline(
-  rawHeadline: string,
-  maxWidth: number,
-  maxLines = 4
-): { lines: string[]; fontSize: number; lineHeight: number } {
-  const headline = cleanHeadlineText(rawHeadline) || "Latest Legal News & Court Update";
-  const candidateSizes = [42, 38, 34, 30, 27, 24];
-
-  for (const fontSize of candidateSizes) {
-    const result = wrapTextToWidth(headline, maxWidth, fontSize, maxLines, true);
-    if (!result.truncated && result.lines.length <= maxLines) {
-      return {
-        lines: result.lines,
-        fontSize,
-        lineHeight: Math.round(fontSize * 1.24),
-      };
-    }
-  }
-
-  const fallbackSize = 23;
-  const fallback = wrapTextToWidth(headline, maxWidth, fallbackSize, maxLines, true);
-  return {
-    lines: fallback.lines,
-    fontSize: fallbackSize,
-    lineHeight: Math.round(fallbackSize * 1.24),
-  };
-}
-
-function fitSingleLineFontSize(
-  text: string,
-  maxWidth: number,
-  preferredSize: number,
-  minSize: number,
-  bold = false
-): { text: string; fontSize: number } {
-  let clean = cleanHeadlineText(text);
-  for (let size = preferredSize; size >= minSize; size--) {
-    if (estimateTextWidth(clean, size, bold) <= maxWidth) {
-      return { text: clean, fontSize: size };
-    }
-  }
-  let trimmed = clean;
-  while (trimmed.length > 6 && estimateTextWidth(`${trimmed}...`, minSize, bold) > maxWidth) {
-    trimmed = trimmed.slice(0, -1).trimEnd();
-  }
-  return { text: `${trimmed}...`, fontSize: minSize };
-}
-
-// Embedded official AMA CONNECT vector logo (identical to public/logo2.svg) so serverless
-// bundling never needs runtime fs/process.cwd() reads that trace the entire project into NFT.
+// Embedded official AMA CONNECT vector logo (identical to public/logo2.svg — never "AMA Legal Solutions")
 const AMA_CONNECT_LOGO_SVG = `<svg width="450" height="141" viewBox="0 0 450 141" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path d="M94.1992 101.194L79.3004 140.041H75.4555V101.194H65.8433L55.27 120.857L45.1772 101.194H35.565V140.041H30.7589L16.3407 101.194H8.17034L0 122.296L0.961217 52.2754H114.385V133.326L102.37 101.194H94.1992Z" fill="#30261C"/>
 <path d="M12.5017 110.786L7.21498 125.653H17.7884L12.5017 110.786Z" fill="#30261C"/>
@@ -202,9 +172,9 @@ const AMA_CONNECT_LOGO_SVG = `<svg width="450" height="141" viewBox="0 0 450 141
 <path d="M0.477732 43.6428V40.2856H113.901V43.6428H0.477732Z" fill="#30261C"/>
 <path d="M0.477732 37.8877V34.5305H113.901V37.8877H0.477732Z" fill="#30261C"/>
 <path d="M0.477732 33.0919V26.3776H113.901V33.0919H0.477732Z" fill="#30261C"/>
-<path d="M119.666 141V34.0511L158.115 120.378L119.666 141Z" fill="url(#paint0_linear_3848_868)"/>
-<path d="M161.961 6.23473L123.512 24.9388L161 113.184L161.961 6.23473Z" fill="url(#paint1_linear_3848_868)"/>
-<path d="M47.0967 0L0.477732 21.102H114.863L162.052 0H47.0967Z" fill="url(#paint2_linear_3848_868)"/>
+<path d="M119.666 141V34.0511L158.115 120.378L119.666 141Z" fill="#D29E0D"/>
+<path d="M161.961 6.23473L123.512 24.9388L161 113.184L161.961 6.23473Z" fill="#D29E0D"/>
+<path d="M47.0967 0L0.477732 21.102H114.863L162.052 0H47.0967Z" fill="#D29E0D"/>
 <path d="M201.238 23.735H208.92L223.244 62.6666H215.451L211.829 52.9611H198.219L194.652 62.6666H186.86L201.238 23.735ZM210.457 47.6423L205.079 31.5761L199.481 47.6423H210.457Z" fill="#2D2319"/>
 <path d="M258.743 62.6666V37.1143L248.755 56.1415H244.529L234.542 37.1143V62.6666H226.968V23.735H235.09L246.615 45.8876L258.249 23.735H266.316V62.6666H258.743Z" fill="#2D2319"/>
 <path d="M284.493 23.735H292.176L306.5 62.6666H298.707L295.085 52.9611H281.475L277.908 62.6666H270.115L284.493 23.735ZM293.713 47.6423L288.335 31.5761L282.737 47.6423H293.713Z" fill="#2D2319"/>
@@ -217,370 +187,596 @@ const AMA_CONNECT_LOGO_SVG = `<svg width="450" height="141" viewBox="0 0 450 141
 <path d="M448.707 85.2031H436.25V117.5H428.731V85.2031H416.274V78.5683H448.707V85.2031Z" fill="#2D2319"/>
 <path d="M444.45 12.4693L442.604 9.26949H441.601V12.4693H440.286V4.46974H443.054C443.669 4.46974 444.188 4.57717 444.611 4.79203C445.042 5.00688 445.361 5.29464 445.568 5.65529C445.784 6.01594 445.891 6.4188 445.891 6.86386C445.891 7.38566 445.738 7.86141 445.43 8.29113C445.13 8.71317 444.665 9.00092 444.034 9.15439L446.018 12.4693H444.45ZM441.601 8.22206H443.054C443.546 8.22206 443.915 8.09929 444.161 7.85374C444.415 7.60819 444.542 7.27823 444.542 6.86386C444.542 6.44949 444.419 6.12721 444.173 5.89701C443.927 5.65913 443.554 5.54019 443.054 5.54019H441.601V8.22206Z" fill="#30261C"/>
 <path d="M450 8.15315C450 12.1262 446.772 15.347 442.791 15.347C438.81 15.347 435.582 12.1262 435.582 8.15315C435.582 4.18008 438.81 0.959277 442.791 0.959277C446.772 0.959277 450 4.18008 450 8.15315ZM436.577 8.15315C436.577 11.578 439.358 14.3545 442.791 14.3545C446.223 14.3545 449.005 11.578 449.005 8.15315C449.005 4.72828 446.223 1.95188 442.791 1.95188C439.358 1.95188 436.577 4.72828 436.577 8.15315Z" fill="#30261C"/>
-<defs>
-<linearGradient id="paint0_linear_3848_868" x1="152.828" y1="149.633" x2="126.018" y2="63.2741" gradientUnits="userSpaceOnUse">
-<stop offset="0.752607" stop-color="#D29E0D"/>
-</linearGradient>
-<linearGradient id="paint1_linear_3848_868" x1="134.086" y1="10.5509" x2="162.33" y2="113.214" gradientUnits="userSpaceOnUse">
-<stop offset="0.552337" stop-color="#D29E0D"/>
-</linearGradient>
-<linearGradient id="paint2_linear_3848_868" x1="-23.0721" y1="29.2551" x2="-11.0346" y2="55.7201" gradientUnits="userSpaceOnUse">
-<stop offset="1" stop-color="#D29E0D"/>
-</linearGradient>
-</defs>
 </svg>`;
 
-function getAmaConnectLogoSvgBuffer(): Buffer {
-  return Buffer.from(AMA_CONNECT_LOGO_SVG, "utf8");
-}
+const AMA_LOGO_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(
+  AMA_CONNECT_LOGO_SVG,
+  "utf8"
+).toString("base64")}`;
+
+const FALLBACK_ILLUSTRATION_SVG = `<svg width="448" height="448" viewBox="0 0 448 448" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDF9F0"/>
+      <stop offset="100%" stop-color="#F1E5CC"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#B8860B"/>
+    </linearGradient>
+  </defs>
+  <rect width="448" height="448" fill="url(#bg)"/>
+  <circle cx="224" cy="212" r="146" fill="#C9A227" fill-opacity="0.11"/>
+  <circle cx="224" cy="212" r="108" fill="#30261C" fill-opacity="0.06"/>
+  <rect x="128" y="328" width="192" height="16" rx="8" fill="#30261C"/>
+  <rect x="156" y="310" width="136" height="14" rx="6" fill="url(#gold)"/>
+  <rect x="216" y="128" width="16" height="184" rx="8" fill="#30261C"/>
+  <circle cx="224" cy="122" r="16" fill="url(#gold)"/>
+  <rect x="122" y="152" width="204" height="10" rx="5" fill="#30261C"/>
+  <line x1="146" y1="162" x2="118" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
+  <line x1="146" y1="162" x2="174" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
+  <path d="M110 236 Q146 266 182 236 Z" fill="url(#gold)"/>
+  <line x1="302" y1="162" x2="274" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
+  <line x1="302" y1="162" x2="330" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
+  <path d="M266 236 Q302 266 338 236 Z" fill="url(#gold)"/>
+</svg>`;
+
+const FALLBACK_ILLUSTRATION_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(
+  FALLBACK_ILLUSTRATION_SVG,
+  "utf8"
+).toString("base64")}`;
+
+const GOLD_X_SVG = `<svg width="26" height="26" viewBox="0 0 26 26" xmlns="http://www.w3.org/2000/svg">
+  <line x1="4" y1="4" x2="22" y2="22" stroke="#C9A227" stroke-width="4.8" stroke-linecap="round"/>
+  <line x1="22" y1="4" x2="4" y2="22" stroke="#C9A227" stroke-width="4.8" stroke-linecap="round"/>
+</svg>`;
+
+const GOLD_X_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(
+  GOLD_X_SVG,
+  "utf8"
+).toString("base64")}`;
+
+type FontSpec = {
+  name: string;
+  data: ArrayBuffer;
+  weight: 400 | 500 | 600 | 700 | 800;
+  style: "normal";
+};
+
+let cachedNotoFonts: FontSpec[] | null = null;
 
 /**
- * Generates a crisp fallback monogram + wordmark logo badge when a collaborating
- * publisher's image logo wasn't uploaded or couldn't be fetched.
+ * Loads Noto Sans (600 SemiBold & 800 ExtraBold TTF, which natively includes ₹)
+ * once per serverless instance with a tight timeout. Falls back safely to next/og's
+ * bundled Geist font if network fetch fails.
  */
-function buildPublisherTextBadgeSvg(publisherName: string, maxWidth: number, height: number): {
-  svg: Buffer;
-  width: number;
-  height: number;
+async function loadPosterFonts(): Promise<FontSpec[] | undefined> {
+  if (cachedNotoFonts && cachedNotoFonts.length > 0) {
+    return cachedNotoFonts;
+  }
+
+  try {
+    const cssRes = await fetch(
+      "https://fonts.googleapis.com/css2?family=Noto+Sans:wght@600;800",
+      {
+        headers: { "User-Agent": "Mozilla/4.0" },
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (!cssRes.ok) return undefined;
+    const css = await cssRes.text();
+
+    const matches = Array.from(
+      css.matchAll(/font-weight:\s*(\d+)[\s\S]*?url\((https:\/\/[^)]+\.ttf)\)/gi)
+    );
+    if (matches.length === 0) return undefined;
+
+    const loaded = await Promise.all(
+      matches.map(async (m) => {
+        const weight = parseInt(m[1], 10) as 600 | 800;
+        const url = m[2];
+        const r = await fetch(url, { signal: AbortSignal.timeout(4000) });
+        if (!r.ok) return null;
+        const data = await r.arrayBuffer();
+        return {
+          name: "Noto Sans",
+          data,
+          weight,
+          style: "normal" as const,
+        };
+      })
+    );
+
+    const valid = loaded.filter(Boolean) as FontSpec[];
+    if (valid.length > 0) {
+      cachedNotoFonts = valid;
+      return valid;
+    }
+  } catch {
+    // Gracefully fall back to next/og's built-in Geist font
+  }
+  return undefined;
+}
+
+function getHeadlineTypography(headline: string): {
+  text: string;
+  fontSize: number;
+  lineHeight: number;
 } {
-  const cleanName = cleanHeadlineText(publisherName) || "Partner Publisher";
+  let text = cleanText(headline) || "Latest Legal News & Court Update";
+  if (text.length > 155) {
+    text = `${text.slice(0, 152).trimEnd().replace(/[,.;:-]+$/, "")}...`;
+  }
+
+  if (text.length <= 45) return { text, fontSize: 42, lineHeight: 1.18 };
+  if (text.length <= 72) return { text, fontSize: 36, lineHeight: 1.2 };
+  if (text.length <= 98) return { text, fontSize: 32, lineHeight: 1.22 };
+  if (text.length <= 125) return { text, fontSize: 28, lineHeight: 1.24 };
+  return { text, fontSize: 25, lineHeight: 1.25 };
+}
+
+function computeFittedDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  maxWidth: number,
+  maxHeight: number
+): { width: number; height: number } {
+  const safeW = srcWidth > 0 ? srcWidth : maxHeight;
+  const safeH = srcHeight > 0 ? srcHeight : maxHeight;
+  const scale = Math.min(maxWidth / safeW, maxHeight / safeH);
+  return {
+    width: Math.max(24, Math.round(safeW * scale)),
+    height: Math.max(24, Math.round(safeH * scale)),
+  };
+}
+
+function getPublisherInitials(name: string): string {
+  const cleanName = cleanText(name) || "PP";
   const words = cleanName
     .split(/[\s/&,+_-]+/)
     .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
-    .filter((w) => w.length > 0 && !["and", "of", "the", "for", "in", "by"].includes(w.toLowerCase()));
-  const initials =
-    words.length >= 2
-      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
-      : (words[0] || cleanName).slice(0, 2).toUpperCase();
-
-  const iconSize = height - 12;
-  const textAreaMax = Math.max(80, maxWidth - iconSize - 32);
-  const fitted = fitSingleLineFontSize(cleanName, textAreaMax, 22, 13, true);
-  const textWidth = Math.ceil(estimateTextWidth(fitted.text, fitted.fontSize, true));
-  const totalWidth = Math.min(maxWidth, Math.max(iconSize + 90, iconSize + 28 + textWidth));
-
-  const svg = Buffer.from(
-    `<svg width="${totalWidth}" height="${height}" viewBox="0 0 ${totalWidth} ${height}" xmlns="http://www.w3.org/2000/svg">
-      <rect x="1" y="1" width="${totalWidth - 2}" height="${height - 2}" rx="12" fill="#FAF6EC" stroke="#E5D7B8" stroke-width="1.5"/>
-      <rect x="6" y="6" width="${iconSize}" height="${iconSize}" rx="9" fill="#30261C"/>
-      <text x="${6 + iconSize / 2}" y="${6 + iconSize / 2 + 7}" text-anchor="middle" font-family="${FONT_STACK}" font-size="20" font-weight="800" fill="#D4AF37">${escapeXml(initials)}</text>
-      <text x="${iconSize + 18}" y="${Math.round(height / 2 + fitted.fontSize * 0.35)}" font-family="${FONT_STACK}" font-size="${fitted.fontSize}" font-weight="800" fill="#2D2319">${escapeXml(fitted.text)}</text>
-    </svg>`
-  );
-
-  return { svg, width: totalWidth, height };
+    .filter(
+      (w) =>
+        w.length > 0 &&
+        !["and", "of", "the", "for", "in", "by"].includes(w.toLowerCase())
+    );
+  return words.length >= 2
+    ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+    : (words[0] || cleanName).slice(0, 2).toUpperCase();
 }
 
-/**
- * Clean fallback vector legal illustration in AMA Connect's ivory/mocha/gold palette
- * if both OpenAI image generation and Pollinations are unavailable.
- */
-function buildFallbackIllustrationSvg(size: number): Buffer {
-  return Buffer.from(
-    `<svg width="${size}" height="${size}" viewBox="0 0 448 448" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#FDF9F0"/>
-          <stop offset="100%" stop-color="#F1E5CC"/>
-        </linearGradient>
-        <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#D4AF37"/>
-          <stop offset="100%" stop-color="#B8860B"/>
-        </linearGradient>
-      </defs>
-      <rect width="448" height="448" fill="url(#bg)"/>
-      <circle cx="224" cy="212" r="146" fill="#C9A227" fill-opacity="0.10"/>
-      <circle cx="224" cy="212" r="108" fill="#30261C" fill-opacity="0.06"/>
-      <!-- Minimal editorial pillars & scales of justice -->
-      <rect x="128" y="328" width="192" height="16" rx="8" fill="#30261C"/>
-      <rect x="156" y="310" width="136" height="14" rx="6" fill="url(#gold)"/>
-      <rect x="216" y="128" width="16" height="184" rx="8" fill="#30261C"/>
-      <circle cx="224" cy="122" r="16" fill="url(#gold)"/>
-      <rect x="122" y="152" width="204" height="10" rx="5" fill="#30261C"/>
-      <!-- Left scale pan -->
-      <line x1="146" y1="162" x2="118" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
-      <line x1="146" y1="162" x2="174" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
-      <path d="M110 236 Q146 266 182 236 Z" fill="url(#gold)"/>
-      <!-- Right scale pan -->
-      <line x1="302" y1="162" x2="274" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
-      <line x1="302" y1="162" x2="330" y2="236" stroke="#B8860B" stroke-width="4" stroke-linecap="round"/>
-      <path d="M266 236 Q302 266 338 236 Z" fill="url(#gold)"/>
-    </svg>`
-  );
-}
+function bufferToSupportedDataUri(
+  buf?: Buffer | null,
+  hintMime?: string,
+  hintW?: number,
+  hintH?: number
+): { dataUri: string; width: number; height: number } | null {
+  if (!buf || buf.length < 32) return null;
 
-/**
- * Prepares a rounded-corner square illustration at exact 1:1 ratio so ZERO pixels
- * of the generated artwork are cropped from any edge.
- */
-async function prepareFramedIllustration(
-  illustrationBuffer?: Buffer | null
-): Promise<Buffer> {
-  const source =
-    illustrationBuffer && illustrationBuffer.length > 0
-      ? illustrationBuffer
-      : buildFallbackIllustrationSvg(ILLUSTRATION_SIZE);
+  const detected = detectImageBufferInfo(buf);
+  const mime = detected?.mimeType || hintMime;
 
-  // Contain inside exact 1:1 square on clean warm ivory canvas so nothing is ever cropped
-  const resized = await sharp(source)
-    .resize({
-      width: ILLUSTRATION_SIZE,
-      height: ILLUSTRATION_SIZE,
-      fit: "contain",
-      background: { r: 250, g: 247, b: 240, alpha: 1 },
-    })
-    .png()
-    .toBuffer();
-
-  const roundedMask = Buffer.from(
-    `<svg width="${ILLUSTRATION_SIZE}" height="${ILLUSTRATION_SIZE}" xmlns="http://www.w3.org/2000/svg">
-      <rect x="0" y="0" width="${ILLUSTRATION_SIZE}" height="${ILLUSTRATION_SIZE}" rx="22" ry="22" fill="#FFFFFF"/>
-    </svg>`
-  );
-
-  return sharp(resized)
-    .composite([{ input: roundedMask, blend: "dest-in" }])
-    .png()
-    .toBuffer();
-}
-
-/**
- * Prepares the collaborator logo image cleanly inside bounded dimensions without clipping.
- */
-async function prepareCollaboratorLogoImage(
-  logoBuffer: Buffer,
-  maxWidth: number,
-  maxHeight: number
-): Promise<{ buffer: Buffer; width: number; height: number } | null> {
-  try {
-    let working = sharp(logoBuffer, { density: 300 });
-    const meta = await working.metadata();
-    if (!meta.width || !meta.height) return null;
-
-    // Trim excess blank padding if safe (ignore error on solid-color icons)
-    try {
-      const trimmed = await sharp(logoBuffer, { density: 300 }).trim({ threshold: 10 }).png().toBuffer();
-      const tMeta = await sharp(trimmed).metadata();
-      if (tMeta.width && tMeta.height && tMeta.width >= 16 && tMeta.height >= 16) {
-        working = sharp(trimmed);
-      }
-    } catch {
-      working = sharp(logoBuffer, { density: 300 });
-    }
-
-    const resized = await working
-      .resize({
-        width: maxWidth,
-        height: maxHeight,
-        fit: "inside",
-        withoutEnlargement: false,
-      })
-      .png()
-      .toBuffer();
-
-    const finalMeta = await sharp(resized).metadata();
-    if (!finalMeta.width || !finalMeta.height) return null;
-
-    return {
-      buffer: resized,
-      width: finalMeta.width,
-      height: finalMeta.height,
-    };
-  } catch {
+  // Satori supports PNG, JPEG, GIF, and SVG natively (skip WebP/ICO here unless pre-converted)
+  if (
+    mime !== "image/png" &&
+    mime !== "image/jpeg" &&
+    mime !== "image/gif" &&
+    mime !== "image/svg+xml"
+  ) {
     return null;
   }
+
+  return {
+    dataUri: `data:${mime};base64,${buf.toString("base64")}`,
+    width: detected?.width || hintW || 256,
+    height: detected?.height || hintH || 256,
+  };
 }
 
 /**
- * Composites a clean light/ivory 1200x675 editorial news poster card featuring:
- * - Strict topic-matched category badge & auto-fitted headline (zero clipping)
- * - Official AMA CONNECT vector logo (never "AMA Legal Solutions")
- * - Optional Collaborator Publisher Logo × AMA Connect lockup
- * - Framed 1:1 topic-specific AI illustration with zero edge cropping
+ * Deterministically renders a clean light/ivory 1200x675 editorial news poster card
+ * using Next.js's built-in `next/og` (`ImageResponse` — pure WASM Satori + ResVG,
+ * zero native `sharp` binary dependency, works identically on Vercel & locally).
  */
 export async function composeNewsPoster(
   options: ComposeNewsPosterOptions
 ): Promise<ComposeNewsPosterResult> {
-  const headline = cleanHeadlineText(options.headline) || "Legal News Update";
-  const categoryLabel = cleanHeadlineText(options.category || "Legal Updates").toUpperCase();
-  const isCollab = Boolean(options.isCollaboration && cleanHeadlineText(options.collaboratorName || ""));
-  const collabName = cleanHeadlineText(options.collaboratorName || "");
+  const headlineFit = getHeadlineTypography(options.headline);
+  const categoryLabel = cleanText(options.category || "Legal Updates").toUpperCase();
+  const collabName = cleanText(options.collaboratorName || "");
+  const isCollab = Boolean(options.isCollaboration && collabName);
 
-  // 1. Fit headline strictly inside left safe column (zero clipping)
-  const fittedHeadline = fitHeadline(headline, LEFT_MAX_WIDTH - 12, 4);
-  const headlineStartY = 152;
-  const headlineBlockHeight =
-    fittedHeadline.lines.length * fittedHeadline.lineHeight;
-  const dividerY = Math.min(392, headlineStartY + headlineBlockHeight + 16);
-
-  // 2. Prepare official AMA CONNECT logo (strictly from public/logo2.svg)
-  const amaLogoSvg = getAmaConnectLogoSvgBuffer();
-  const amaTargetHeight = isCollab ? 64 : 74;
-  const amaTargetMaxWidth = isCollab ? 215 : 250;
-  const amaLogoBuffer = await sharp(amaLogoSvg, { density: 300 })
-    .resize({
-      width: amaTargetMaxWidth,
-      height: amaTargetHeight,
-      fit: "inside",
-    })
-    .png()
-    .toBuffer();
-  const amaMeta = await sharp(amaLogoBuffer).metadata();
-  const amaW = amaMeta.width || 204;
-  const amaH = amaMeta.height || 64;
-
-  // 3. Prepare collaborator logo (if collaboration mode is enabled)
-  let partnerLogo: { buffer: Buffer; width: number; height: number } | null = null;
-  const xGap = 24;
-  const xSymbolWidth = 30;
-
-  if (isCollab) {
-    const maxPartnerW = Math.max(150, LEFT_MAX_WIDTH - amaW - xGap * 2 - xSymbolWidth - 10);
-    const maxPartnerH = 66;
-
-    if (options.collaboratorLogoBuffer && options.collaboratorLogoBuffer.length > 0) {
-      partnerLogo = await prepareCollaboratorLogoImage(
-        options.collaboratorLogoBuffer,
-        Math.min(200, maxPartnerW),
-        maxPartnerH
-      );
-    }
-
-    if (!partnerLogo) {
-      const badge = buildPublisherTextBadgeSvg(collabName, Math.min(270, maxPartnerW), 62);
-      const badgePng = await sharp(badge.svg).png().toBuffer();
-      partnerLogo = { buffer: badgePng, width: badge.width, height: badge.height };
-    }
-  }
-
-  // Compute lockup coordinates strictly within safe left bounds
-  const lockupCenterY = Math.max(dividerY + 62, 472);
-  let partnerX = LEFT_X;
-  let partnerY = Math.round(lockupCenterY - (partnerLogo?.height || 64) / 2);
-  let xCenterX = LEFT_X;
-  let amaX = LEFT_X;
-  let amaY = Math.round(lockupCenterY - amaH / 2);
-
-  if (isCollab && partnerLogo) {
-    partnerX = LEFT_X;
-    xCenterX = partnerX + partnerLogo.width + xGap + Math.round(xSymbolWidth / 2);
-    amaX = partnerX + partnerLogo.width + xGap + xSymbolWidth + xGap;
-  }
-
-  // 4. Category pill sizing
   const pillText = isCollab ? `COLLABORATION  •  ${categoryLabel}` : categoryLabel;
-  const fittedPill = fitSingleLineFontSize(pillText, LEFT_MAX_WIDTH - 40, 14, 11, true);
-  const pillW = Math.min(
-    LEFT_MAX_WIDTH,
-    Math.ceil(estimateTextWidth(fittedPill.text, fittedPill.fontSize, true)) + 40
-  );
-
-  // 5. Footer attribution line (strictly AMA Connect, NEVER "AMA Legal Solutions")
-  const rawFooter = isCollab
+  const footerText = isCollab
     ? `Powered by AMA Connect  •  In collaboration with ${collabName}`
     : `Powered by AMA Connect  •  www.amaconnect.in`;
-  const fittedFooter = fitSingleLineFontSize(rawFooter, LEFT_MAX_WIDTH, 16, 12, false);
 
-  // 6. Build clean light/ivory SVG base & typography layer
-  const headlineTspans = fittedHeadline.lines
-    .map(
-      (line, idx) =>
-        `<tspan x="${LEFT_X}" dy="${idx === 0 ? 0 : fittedHeadline.lineHeight}">${escapeXml(line)}</tspan>`
-    )
-    .join("");
+  // Illustration data URI (strictly 1:1 framed with 0% crop)
+  const illustrationInfo = bufferToSupportedDataUri(
+    options.illustrationBuffer,
+    options.illustrationMimeType
+  );
+  const illustrationSrc = illustrationInfo?.dataUri || FALLBACK_ILLUSTRATION_DATA_URI;
 
-  const xConnectorSvg =
-    isCollab && partnerLogo
-      ? `<g transform="translate(${xCenterX}, ${lockupCenterY})">
-           <line x1="-11" y1="-11" x2="11" y2="11" stroke="url(#goldX)" stroke-width="5.5" stroke-linecap="round"/>
-           <line x1="11" y1="-11" x2="-11" y2="11" stroke="url(#goldX)" stroke-width="5.5" stroke-linecap="round"/>
-         </g>`
-      : "";
+  // Collaborator logo data URI (or clean monogram badge fallback)
+  const partnerInfo = isCollab
+    ? bufferToSupportedDataUri(
+        options.collaboratorLogoBuffer,
+        options.collaboratorLogoMimeType,
+        options.collaboratorLogoWidth,
+        options.collaboratorLogoHeight
+      )
+    : null;
 
-  const baseSvg = Buffer.from(
-    `<svg width="${POSTER_WIDTH}" height="${POSTER_HEIGHT}" viewBox="0 0 ${POSTER_WIDTH} ${POSTER_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="canvasBg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#FAF6EE"/>
-          <stop offset="100%" stop-color="#F2EBD9"/>
-        </linearGradient>
-        <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stop-color="#30261C"/>
-          <stop offset="55%" stop-color="#C9A227"/>
-          <stop offset="100%" stop-color="#E0BC4B"/>
-        </linearGradient>
-        <linearGradient id="goldX" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#E09F1F"/>
-          <stop offset="100%" stop-color="#B8860B"/>
-        </linearGradient>
-        <clipPath id="cardClip">
-          <rect x="20" y="20" width="1160" height="635" rx="22" ry="22"/>
-        </clipPath>
-      </defs>
+  const amaLogoSize = isCollab
+    ? computeFittedDimensions(450, 141, 208, 64)
+    : computeFittedDimensions(450, 141, 236, 74);
 
-      <!-- Warm Ivory Outer Margin -->
-      <rect width="${POSTER_WIDTH}" height="${POSTER_HEIGHT}" fill="url(#canvasBg)"/>
+  const partnerLogoSize = partnerInfo
+    ? computeFittedDimensions(partnerInfo.width, partnerInfo.height, 184, 66)
+    : null;
 
-      <!-- Main Crisp White/Ivory Editorial Card -->
-      <g clip-path="url(#cardClip)">
-        <rect x="20" y="20" width="1160" height="635" fill="#FFFFFF"/>
-        <!-- Subtle warm corner ambience -->
-        <circle cx="1140" cy="70" r="240" fill="#D4AF37" fill-opacity="0.06"/>
-        <circle cx="90" cy="640" r="190" fill="#C9A227" fill-opacity="0.05"/>
-        <!-- Top Brand Accent Bar -->
-        <rect x="20" y="20" width="1160" height="8" fill="url(#topAccent)"/>
-      </g>
-      <rect x="20" y="20" width="1160" height="635" rx="22" ry="22" fill="none" stroke="#E5DAC3" stroke-width="1.5"/>
+  const fonts = await loadPosterFonts();
+  const fontFamily = fonts ? '"Noto Sans", sans-serif' : "sans-serif";
 
-      <!-- Left Top Category Pill -->
-      <rect x="${LEFT_X}" y="62" width="${pillW}" height="34" rx="17" fill="#FAF4E4" stroke="#E6D2A2" stroke-width="1.2"/>
-      <circle cx="${LEFT_X + 18}" cy="79" r="4.5" fill="#C9A227"/>
-      <text x="${LEFT_X + 31}" y="${79 + Math.round(fittedPill.fontSize * 0.35)}" font-family="${FONT_STACK}" font-size="${fittedPill.fontSize}" font-weight="700" letter-spacing="1.1" fill="#7A5A0A">${escapeXml(fittedPill.text)}</text>
+  const h = React.createElement;
 
-      <!-- Main Exact Headline (Strictly Auto-Fitted Inside Safe Column) -->
-      <text x="${LEFT_X}" y="${headlineStartY}" font-family="${FONT_STACK}" font-size="${fittedHeadline.fontSize}" font-weight="800" fill="#1F1914">${headlineTspans}</text>
+  const partnerElement =
+    isCollab && partnerInfo && partnerLogoSize
+      ? h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              maxWidth: 192,
+              height: 70,
+            },
+          },
+          h("img", {
+            src: partnerInfo.dataUri,
+            width: partnerLogoSize.width,
+            height: partnerLogoSize.height,
+            style: {
+              objectFit: "contain",
+            },
+          })
+        )
+      : isCollab
+        ? h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
+                backgroundColor: "#FAF6EC",
+                border: "1.5px solid #E5D7B8",
+                borderRadius: 12,
+                padding: "7px 16px 7px 8px",
+                maxWidth: 270,
+              },
+            },
+            h(
+              "div",
+              {
+                style: {
+                  width: 48,
+                  height: 48,
+                  borderRadius: 9,
+                  backgroundColor: "#30261C",
+                  color: "#D4AF37",
+                  fontSize: 19,
+                  fontWeight: 800,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                },
+              },
+              getPublisherInitials(collabName)
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: collabName.length > 20 ? 15 : 18,
+                  fontWeight: 800,
+                  color: "#2D2319",
+                  lineHeight: 1.15,
+                  display: "flex",
+                },
+              },
+              collabName.length > 28 ? `${collabName.slice(0, 26).trimEnd()}...` : collabName
+            )
+          )
+        : null;
 
-      <!-- Gold Accent Divider -->
-      <rect x="${LEFT_X}" y="${dividerY}" width="78" height="4.5" rx="2.25" fill="#C9A227"/>
-
-      <!-- Optional Gold X Connector Between Partner Logo and AMA Connect Logo -->
-      ${xConnectorSvg}
-
-      <!-- Bottom Attribution Line (AMA Connect Only) -->
-      <line x1="${LEFT_X}" y1="558" x2="${LEFT_X + LEFT_MAX_WIDTH - 12}" y2="558" stroke="#EFE7D6" stroke-width="1.2"/>
-      <text x="${LEFT_X}" y="596" font-family="${FONT_STACK}" font-size="${fittedFooter.fontSize}" font-weight="600" fill="#5C5248">${escapeXml(fittedFooter.text)}</text>
-
-      <!-- Right Column Header Tag & Framed Container Border for 1:1 Illustration -->
-      <text x="${ILLUSTRATION_X + ILLUSTRATION_SIZE}" y="86" text-anchor="end" font-family="${FONT_STACK}" font-size="13" font-weight="700" letter-spacing="1.4" fill="#9A8C78">AMA CONNECT NEWS DESK</text>
-      <rect x="${ILLUSTRATION_X - 8}" y="${ILLUSTRATION_Y - 8}" width="${ILLUSTRATION_SIZE + 16}" height="${ILLUSTRATION_SIZE + 16}" rx="28" ry="28" fill="#FAF6EE" stroke="#E5DAC3" stroke-width="1.5"/>
-      <text x="${ILLUSTRATION_X + ILLUSTRATION_SIZE}" y="604" text-anchor="end" font-family="${FONT_STACK}" font-size="13" font-weight="700" letter-spacing="0.6" fill="#B8860B">www.amaconnect.in</text>
-    </svg>`
+  const lockupChildren: React.ReactNode[] = [];
+  if (isCollab && partnerElement) {
+    lockupChildren.push(partnerElement);
+    lockupChildren.push(
+      h("img", {
+        src: GOLD_X_DATA_URI,
+        width: 24,
+        height: 24,
+        style: { flexShrink: 0 },
+      })
+    );
+  }
+  lockupChildren.push(
+    h("img", {
+      src: AMA_LOGO_DATA_URI,
+      width: amaLogoSize.width,
+      height: amaLogoSize.height,
+      style: { objectFit: "contain", flexShrink: 0 },
+    })
   );
 
-  // 7. Prepare 1:1 topic illustration (0% crop)
-  const framedIllustration = await prepareFramedIllustration(options.illustrationBuffer);
+  const element = h(
+    "div",
+    {
+      style: {
+        width: POSTER_WIDTH,
+        height: POSTER_HEIGHT,
+        display: "flex",
+        background: "linear-gradient(135deg, #FAF6EE 0%, #F2EBD9 100%)",
+        padding: 20,
+        fontFamily,
+      },
+    },
+    // Inner Crisp Light/Ivory Card
+    h(
+      "div",
+      {
+        style: {
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          flexDirection: "column",
+          backgroundColor: "#FFFFFF",
+          borderRadius: 22,
+          border: "1.5px solid #E5DAC3",
+          overflow: "hidden",
+        },
+      },
+      // Top Gold Accent Bar
+      h("div", {
+        style: {
+          width: "100%",
+          height: 8,
+          background: "linear-gradient(90deg, #30261C 0%, #C9A227 55%, #E0BC4B 100%)",
+          display: "flex",
+          flexShrink: 0,
+        },
+      }),
+      // Main 2-Column Content Grid (Pure Flexbox)
+      h(
+        "div",
+        {
+          style: {
+            width: "100%",
+            flex: 1,
+            display: "flex",
+            flexDirection: "row",
+            justifyContent: "space-between",
+            padding: "32px 38px 34px 40px",
+            gap: 32,
+          },
+        },
+        // LEFT COLUMN: Category Pill + Exact Headline + Logo Lockup + Footer
+        h(
+          "div",
+          {
+            style: {
+              width: 590,
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+            },
+          },
+          // Top Group: Pill + Headline + Divider
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+              },
+            },
+            // Category Pill
+            h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  backgroundColor: "#FAF4E4",
+                  border: "1.2px solid #E6D2A2",
+                  borderRadius: 999,
+                  padding: "7px 18px",
+                  marginBottom: 22,
+                },
+              },
+              h("div", {
+                style: {
+                  width: 9,
+                  height: 9,
+                  borderRadius: 999,
+                  backgroundColor: "#C9A227",
+                  display: "flex",
+                },
+              }),
+              h(
+                "div",
+                {
+                  style: {
+                    fontSize: 13,
+                    fontWeight: 800,
+                    letterSpacing: "1px",
+                    color: "#7A5A0A",
+                    display: "flex",
+                  },
+                },
+                pillText.length > 48 ? `${pillText.slice(0, 45)}...` : pillText
+              )
+            ),
+            // Exact Auto-Fitted Headline (Zero Clipping)
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: headlineFit.fontSize,
+                  fontWeight: 800,
+                  lineHeight: headlineFit.lineHeight,
+                  color: "#1F1914",
+                  display: "flex",
+                  width: "100%",
+                  marginBottom: 20,
+                },
+              },
+              headlineFit.text
+            ),
+            // Gold Accent Divider
+            h("div", {
+              style: {
+                width: 78,
+                height: 5,
+                borderRadius: 999,
+                backgroundColor: "#C9A227",
+                display: "flex",
+              },
+            })
+          ),
+          // Bottom Group: Logo Lockup + Footer Line
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                gap: 20,
+                width: "100%",
+              },
+            },
+            // Brand / Collaborator Logo Lockup
+            h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 22,
+                  width: "100%",
+                },
+              },
+              ...lockupChildren
+            ),
+            // Clean Footer Attribution (AMA Connect Only)
+            h(
+              "div",
+              {
+                style: {
+                  width: "100%",
+                  borderTop: "1.5px solid #EFE7D6",
+                  paddingTop: 14,
+                  fontSize: footerText.length > 58 ? 13 : 15,
+                  fontWeight: 600,
+                  color: "#5C5248",
+                  display: "flex",
+                },
+              },
+              footerText
+            )
+          )
+        ),
+        // RIGHT COLUMN: Desk Label + 1:1 Framed Illustration (Zero Crop) + Website
+        h(
+          "div",
+          {
+            style: {
+              width: 464,
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              alignItems: "flex-end",
+            },
+          },
+          h(
+            "div",
+            {
+              style: {
+                fontSize: 13,
+                fontWeight: 800,
+                letterSpacing: "1.4px",
+                color: "#9A8C78",
+                display: "flex",
+              },
+            },
+            "AMA CONNECT NEWS DESK"
+          ),
+          h(
+            "div",
+            {
+              style: {
+                width: ILLUSTRATION_BOX_SIZE + 16,
+                height: ILLUSTRATION_BOX_SIZE + 16,
+                borderRadius: 28,
+                backgroundColor: "#FAF6EE",
+                border: "1.5px solid #E5DAC3",
+                padding: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              },
+            },
+            h("img", {
+              src: illustrationSrc,
+              width: ILLUSTRATION_BOX_SIZE,
+              height: ILLUSTRATION_BOX_SIZE,
+              style: {
+                borderRadius: 20,
+                objectFit: "contain",
+              },
+            })
+          ),
+          h(
+            "div",
+            {
+              style: {
+                fontSize: 13,
+                fontWeight: 800,
+                letterSpacing: "0.6px",
+                color: "#B8860B",
+                display: "flex",
+              },
+            },
+            "www.amaconnect.in"
+          )
+        )
+      )
+    )
+  );
 
-  // 8. Composite all layers cleanly onto 1200x675 canvas
-  const layers: Parameters<ReturnType<typeof sharp>["composite"]>[0] = [
-    { input: framedIllustration, left: ILLUSTRATION_X, top: ILLUSTRATION_Y },
-    { input: amaLogoBuffer, left: Math.max(LEFT_X, amaX), top: amaY },
-  ];
+  const imgResponse = new ImageResponse(element, {
+    width: POSTER_WIDTH,
+    height: POSTER_HEIGHT,
+    ...(fonts ? { fonts } : {}),
+  });
 
-  if (isCollab && partnerLogo) {
-    layers.push({
-      input: partnerLogo.buffer,
-      left: partnerX,
-      top: partnerY,
-    });
-  }
-
-  const finalPng = await sharp(baseSvg)
-    .composite(layers)
-    .png({ quality: 90, compressionLevel: 9 })
-    .toBuffer();
+  const arrayBuffer = await imgResponse.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
 
   return {
-    buffer: finalPng,
+    buffer,
     contentType: "image/png",
     width: POSTER_WIDTH,
     height: POSTER_HEIGHT,

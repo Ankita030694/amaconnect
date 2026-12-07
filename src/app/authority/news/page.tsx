@@ -207,8 +207,17 @@ export default function CustomNewsDashboard() {
       });
 
       if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || "Image generation failed.");
+        const rawText = await res.text().catch(() => "");
+        let errMessage = `Image generation failed (HTTP ${res.status}).`;
+        try {
+          const errorData = JSON.parse(rawText);
+          if (errorData?.error) errMessage = errorData.error;
+        } catch {
+          if (rawText && !rawText.trim().startsWith("<")) {
+            errMessage = rawText.slice(0, 180);
+          }
+        }
+        throw new Error(errMessage);
       }
 
       const data = await res.json();
