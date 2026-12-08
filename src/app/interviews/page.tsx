@@ -1,7 +1,7 @@
 import { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { Playfair_Display, Inter } from "next/font/google";
+import localFont from "next/font/local";
 import { FadeIn } from "@/components/FadeIn";
 import Footer from "@/components/Footer";
 import AppDownloadCTA from "@/components/AppDownloadCTA";
@@ -9,8 +9,19 @@ import BentoInterviewsGrid from "@/components/BentoInterviewsGrid";
 import dbConnect from "@/lib/dbConnect";
 import { LawyerInterview as LawyerInterviewModel } from "@/lib/models";
 
-const playfair = Playfair_Display({ subsets: ["latin"], weight: ["400", "500", "600", "700"], style: ["normal", "italic"] });
-const inter = Inter({ subsets: ["latin"], weight: ["400", "500", "600"] });
+// Self-hosted (bundled) fonts so production builds never depend on fetching Google Fonts
+const playfair = localFont({
+  src: [
+    { path: "../fonts/PlayfairDisplay-Variable.woff2", weight: "400 900", style: "normal" },
+    { path: "../fonts/PlayfairDisplay-Italic-Variable.woff2", weight: "400 900", style: "italic" },
+  ],
+  display: "swap",
+});
+const inter = localFont({
+  src: "../fonts/Inter-Variable.woff2",
+  weight: "100 900",
+  display: "swap",
+});
 
 // Served from cache; the admin APIs revalidate this path on every save, with a 5-minute fallback.
 export const revalidate = 300;
