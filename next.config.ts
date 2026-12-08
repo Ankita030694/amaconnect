@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
   serverExternalPackages: ["sharp"],
+  // Bundle the Times New Roman-compatible poster fonts into the news image route's serverless function
+  outputFileTracingIncludes: {
+    "/api/custom-news/generate-image": ["./src/lib/fonts/**/*"],
+  },
   images: {
     remotePatterns: [
       {
