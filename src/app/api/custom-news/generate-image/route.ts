@@ -7,6 +7,7 @@ import { COMPANY_LINK_RULES } from "@/lib/companyLinks";
 import {
   composeNewsPoster,
   detectImageBufferInfo,
+  inferNewsBadgeFromContent,
   type DetectedImageInfo,
 } from "@/lib/newsImageComposer";
 
@@ -407,6 +408,72 @@ async function resolveDirectImageAsset(params: {
         };
       }
 
+      /**
+       * Strictly determines a short, accurate 1-2 word topic badge for the news poster.
+       * Uses instant deterministic classification first; if no narrow topic matched and an
+       * OpenAI API key is configured, runs a fast 3.5s micro-classifier so badges NEVER show
+       * mismatched "LEGAL UPDATES" on Markets, Entertainment, Sports, Aviation, Healthcare, etc.
+       */
+      async function resolveStrictNewsBadge(params: {
+        title: string;
+        description: string;
+        category: string;
+        apiKey?: string;
+      }): Promise<string> {
+        const inferred = inferNewsBadgeFromContent(
+          params.title,
+          params.description,
+          params.category
+        );
+        if (inferred.isSpecificMatch) {
+          return inferred.label;
+        }
+
+        if (params.apiKey) {
+          try {
+            const res = await fetch("https://api.openai.com/v1/chat/completions", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${params.apiKey}`,
+              },
+              body: JSON.stringify({
+                model: "gpt-6-luna",
+                max_completion_tokens: 24,
+                messages: [
+                  {
+                    role: "system",
+                    content:
+                      "Return ONLY a concise 1-to-2 word uppercase news section badge (max 20 chars, plain text, no quotes or punctuation) that strictly matches the news topic. Examples: COMMODITIES, MARKETS, ENTERTAINMENT, SPORTS, LAW FIRM NEWS, DEAL STREET, SUPREME COURT, HIGH COURT, REGULATORY, TECH & AI, AVIATION, HEALTHCARE, WORLD NEWS, REAL ESTATE, TAX & GST, CORPORATE, CRIMINAL LAW. Never output LEGAL UPDATES unless the story is genuinely about a general legal update.",
+                  },
+                  {
+                    role: "user",
+                    content: `Headline: ${params.title}\nSummary: ${params.description.slice(0, 260)}`,
+                  },
+                ],
+              }),
+              signal: AbortSignal.timeout(3500),
+            });
+
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              const raw = String(data?.choices?.[0]?.message?.content || "")
+                .replace(/["'`\n\r.]+/g, " ")
+                .replace(/\s+/g, " ")
+                .trim()
+                .toUpperCase();
+              if (raw.length >= 3 && raw.length <= 24) {
+                return raw;
+              }
+            }
+          } catch {
+            // Fall through cleanly to deterministic badge
+          }
+        }
+
+        return inferred.label;
+      }
+
       export async function POST(req: NextRequest) {
         const session = await getServerSession(authOptions);
         if (!session || session.user?.email !== process.env.ADMIN_EMAIL) {
@@ -418,7 +485,9 @@ async function resolveDirectImageAsset(params: {
         try {
           const body = await req.json().catch(() => ({}));
           const title = typeof body.title === "string" ? body.title.trim() : "";
-          const description = typeof body.description === "string" ? body.description.trim() : "";
+          const rawDescription = typeof body.description === "string" ? body.description.trim() : "";
+          const rawArticleText = typeof body.articleText === "string" ? body.articleText.trim() : "";
+          const description = rawDescription || rawArticleText;
           const category =
             typeof body.category === "string" && body.category.trim()
               ? body.category.trim()
@@ -442,114 +511,121 @@ async function resolveDirectImageAsset(params: {
             );
           }
 
-            if (isCollaboration && !collaboratorName && !collaboratorLogo) {
-              return NextResponse.json(
-                {
-                  error:
-                    "Please upload/paste a Collaborator Logo or enter the Publisher Name when Collaboration mode is enabled.",
-                },
-                { status: 400 }
-              );
-            }
-
-            const effectiveCollaboration = Boolean(
-              isCollaboration && (collaboratorName || collaboratorLogo)
-            );
-
-    // Step 1: Resolve optional admin base photo & collaborator logo in parallel
-    const [baseImageAsset, collaboratorLogoAsset] = await Promise.all([
-                baseImage
-                  ? resolveDirectImageAsset({
-                    rawInput: baseImage,
-                    requestOrigin: req.nextUrl.origin,
-                    minDim: 64,
-                    allowHtmlLogoDiscovery: false,
-                  })
-                  : Promise.resolve(null),
-                effectiveCollaboration
-                  ? resolveCollaboratorLogo({
-                    collaboratorLogo,
-                    collaboratorName,
-                    sourceUrl,
-                    requestOrigin: req.nextUrl.origin,
-                  })
-                  : Promise.resolve(null),
-              ]);
-
-            const warnings: string[] = [];
-            if (baseImage && !baseImageAsset) {
-              warnings.push(
-                "Provided base photo could not be decoded (please upload PNG/JPEG); generated clean editorial poster instead."
-              );
-            }
-
-            // Step 2: Generate AI topic visual ONLY for Mode 3 (no base photo & no collaborator).
-            // Mode 1 uses the admin's exact photo; Mode 2 renders the clean editorial card (no illustration).
-            let illustrationResult: {
-              asset: ResolvedImageAsset | null;
-              isFallback: boolean;
-              warning?: string;
-            } = { asset: null, isFallback: false };
-
-            const needsTopicIllustration = !baseImageAsset && !effectiveCollaboration;
-            if (needsTopicIllustration) {
-              const illustrationPrompt = buildTopicIllustrationPrompt({
-                title,
-                description,
-                category,
-                customVisualPrompt,
-              });
-              illustrationResult = await generateTopicIllustration(illustrationPrompt, apiKey);
-              if (illustrationResult.warning) {
-                warnings.push(illustrationResult.warning);
-              }
-            }
-
-            // Step 3: Deterministically composite the 1200x675 poster via next/og
-            const poster = await composeNewsPoster({
-              headline: title,
-              subtitle: description,
-              category,
-              baseImageBuffer: baseImageAsset?.buffer ?? null,
-              baseImageMimeType: baseImageAsset?.mimeType,
-              baseImageWidth: baseImageAsset?.width,
-              baseImageHeight: baseImageAsset?.height,
-              illustrationBuffer: illustrationResult.asset?.buffer ?? null,
-              illustrationMimeType: illustrationResult.asset?.mimeType,
-              isCollaboration: effectiveCollaboration,
-              collaboratorName,
-              collaboratorLogoBuffer: collaboratorLogoAsset?.buffer ?? null,
-              collaboratorLogoMimeType: collaboratorLogoAsset?.mimeType,
-              collaboratorLogoWidth: collaboratorLogoAsset?.width,
-              collaboratorLogoHeight: collaboratorLogoAsset?.height,
-            });
-
-            // Step 4: Save permanently to MongoDB ImageFile collection
-            await dbConnect();
-            const savedImage = await new ImageFile({
-              filename: `news-poster-${Date.now()}.png`,
-              contentType: poster.contentType,
-              data: poster.buffer,
-              created: new Date(),
-            }).save();
-
-            return NextResponse.json({
-              success: true,
-              imageUrl: `/api/images/${savedImage._id}`,
-              width: poster.width,
-              height: poster.height,
-              layoutMode: poster.layoutMode,
-              baseImageUsed: Boolean(baseImageAsset),
-              isCollaboration: effectiveCollaboration,
-              collaboratorLogoResolved: Boolean(collaboratorLogoAsset),
-              isFallback: illustrationResult.isFallback,
-              warning: warnings.length > 0 ? warnings.join(" ") : undefined,
-            });
-          } catch (error: any) {
-            console.error("[News Image Generator] Error:", error);
+          if (isCollaboration && !collaboratorName && !collaboratorLogo) {
             return NextResponse.json(
-              { error: error.message || "Failed to generate news image" },
-              { status: 500 }
+              {
+                error:
+                  "Please upload/paste a Collaborator Logo or enter the Publisher Name when Collaboration mode is enabled.",
+              },
+              { status: 400 }
             );
           }
+
+          const effectiveCollaboration = Boolean(
+            isCollaboration && (collaboratorName || collaboratorLogo)
+          );
+
+          // Step 1: Resolve optional base photo, collaborator logo, and strict news-specific badge in parallel
+          const [baseImageAsset, collaboratorLogoAsset, badgeLabel] = await Promise.all([
+            baseImage
+              ? resolveDirectImageAsset({
+                  rawInput: baseImage,
+                  requestOrigin: req.nextUrl.origin,
+                  minDim: 64,
+                  allowHtmlLogoDiscovery: false,
+                })
+              : Promise.resolve(null),
+            effectiveCollaboration
+              ? resolveCollaboratorLogo({
+                  collaboratorLogo,
+                  collaboratorName,
+                  sourceUrl,
+                  requestOrigin: req.nextUrl.origin,
+                })
+              : Promise.resolve(null),
+            resolveStrictNewsBadge({
+              title,
+              description,
+              category,
+              apiKey,
+            }),
+          ]);
+
+          const warnings: string[] = [];
+          if (baseImage && !baseImageAsset) {
+            warnings.push(
+              "Provided base photo could not be decoded (please upload PNG/JPEG); generated clean editorial poster instead."
+            );
+          }
+
+          // Step 2: Generate AI topic visual ONLY for Mode 3 (no base photo & no collaborator).
+          let illustrationResult: {
+            asset: ResolvedImageAsset | null;
+            isFallback: boolean;
+            warning?: string;
+          } = { asset: null, isFallback: false };
+
+          const needsTopicIllustration = !baseImageAsset && !effectiveCollaboration;
+          if (needsTopicIllustration) {
+            const illustrationPrompt = buildTopicIllustrationPrompt({
+              title,
+              description,
+              category: badgeLabel || category,
+              customVisualPrompt,
+            });
+            illustrationResult = await generateTopicIllustration(illustrationPrompt, apiKey);
+            if (illustrationResult.warning) {
+              warnings.push(illustrationResult.warning);
+            }
+          }
+
+          // Step 3: Deterministically composite the 1200x675 poster via next/og
+          const poster = await composeNewsPoster({
+            headline: title,
+            subtitle: description,
+            category,
+            badgeLabel,
+            baseImageBuffer: baseImageAsset?.buffer ?? null,
+            baseImageMimeType: baseImageAsset?.mimeType,
+            baseImageWidth: baseImageAsset?.width,
+            baseImageHeight: baseImageAsset?.height,
+            illustrationBuffer: illustrationResult.asset?.buffer ?? null,
+            illustrationMimeType: illustrationResult.asset?.mimeType,
+            isCollaboration: effectiveCollaboration,
+            collaboratorName,
+            collaboratorLogoBuffer: collaboratorLogoAsset?.buffer ?? null,
+            collaboratorLogoMimeType: collaboratorLogoAsset?.mimeType,
+            collaboratorLogoWidth: collaboratorLogoAsset?.width,
+            collaboratorLogoHeight: collaboratorLogoAsset?.height,
+          });
+
+          // Step 4: Save permanently to MongoDB ImageFile collection
+          await dbConnect();
+          const savedImage = await new ImageFile({
+            filename: `news-poster-${Date.now()}.png`,
+            contentType: poster.contentType,
+            data: poster.buffer,
+            created: new Date(),
+          }).save();
+
+          return NextResponse.json({
+            success: true,
+            imageUrl: `/api/images/${savedImage._id}`,
+            width: poster.width,
+            height: poster.height,
+            layoutMode: poster.layoutMode,
+            badgeLabel: poster.badgeLabel,
+            baseImageUsed: Boolean(baseImageAsset),
+            isCollaboration: effectiveCollaboration,
+            collaboratorLogoResolved: Boolean(collaboratorLogoAsset),
+            isFallback: illustrationResult.isFallback,
+            warning: warnings.length > 0 ? warnings.join(" ") : undefined,
+          });
+        } catch (error: any) {
+          console.error("[News Image Generator] Error:", error);
+          return NextResponse.json(
+            { error: error.message || "Failed to generate news image" },
+            { status: 500 }
+          );
         }
+      }

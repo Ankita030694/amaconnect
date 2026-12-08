@@ -5,7 +5,7 @@ import OpenAI from "openai";
 import dbConnect from "@/lib/dbConnect";
 import { CustomNews } from "@/lib/models";
 import { sanitizeHtml, slugify } from "@/lib/sanitizeHtml";
-import { injectCompanyWebsiteLinks } from "@/lib/companyLinks";
+import { COMPANY_LINK_RULES, injectCompanyWebsiteLinks } from "@/lib/companyLinks";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,14 +14,16 @@ export const maxDuration = 300;
 const PRIMARY_MODEL = "gpt-6.1-sol";
 const HELPER_MODEL = "gpt-6-luna";
 
-// Below this many characters of admin-supplied/scraped text we treat the input as a short
-// topic or headline and run web search so the AI only reports verified facts.
-const MIN_SOURCE_CHARS = 600;
+// Thresholds for classifying admin input vs. brief topic/headline lookup
+const MIN_ADMIN_DESCRIPTION_WORDS = 18;
+const MIN_ADMIN_DESCRIPTION_CHARS = 100;
+const MIN_FETCHED_SOURCE_CHARS = 450;
+const RICH_INPUT_CHARS = 420;
 const MIN_PARAGRAPHS = 3;
-const MAX_PARAGRAPHS = 4;
-const MAX_TARGET_WORDS = 280;
+const MAX_PARAGRAPHS = 6;
 const MAX_URLS = 4;
 const MAX_FETCHED_CHARS = 30000;
+const MAX_REFERENCE_LINKS = 3;
 
 const ALLOWED_SPECIFIC_CATEGORIES = [
   "Legal Updates",
@@ -34,6 +36,34 @@ const ALLOWED_SPECIFIC_CATEGORIES = [
 
 const ALLOWED_CATEGORY_SET = new Set<string>(ALLOWED_SPECIFIC_CATEGORIES);
 
+const KNOWN_SOURCE_LABELS: Array<{ match: RegExp; label: string }> = [
+  { match: /(?:^|\.)barandbench\.com$/i, label: "Bar & Bench" },
+  { match: /(?:^|\.)livelaw\.in$/i, label: "LiveLaw" },
+  { match: /(?:^|\.)scconline\.com$/i, label: "SCC Online" },
+  { match: /(?:^|\.)legallyindia\.com$/i, label: "Legally India" },
+  { match: /(?:^|\.)sci\.gov\.in$/i, label: "Supreme Court of India" },
+  { match: /(?:^|\.)sebi\.gov\.in$/i, label: "SEBI" },
+  { match: /(?:^|\.)rbi\.org\.in$/i, label: "Reserve Bank of India (RBI)" },
+  { match: /(?:^|\.)pib\.gov\.in$/i, label: "Press Information Bureau (PIB)" },
+  { match: /(?:^|\.)mca\.gov\.in$/i, label: "Ministry of Corporate Affairs (MCA)" },
+  { match: /(?:^|\.)meity\.gov\.in$/i, label: "MeitY" },
+  { match: /(?:^|\.)ibbi\.gov\.in$/i, label: "IBBI" },
+  { match: /(?:^|\.)cci\.gov\.in$/i, label: "Competition Commission of India (CCI)" },
+  { match: /(?:^|\.)egazette\.gov\.in$/i, label: "eGazette of India" },
+  { match: /(?:^|\.)indiacode\.nic\.in$/i, label: "India Code" },
+  { match: /(?:^|\.)thehindu\.com$/i, label: "The Hindu" },
+  { match: /(?:^|\.)indianexpress\.com$/i, label: "The Indian Express" },
+  { match: /(?:^|\.)economictimes\.indiatimes\.com$/i, label: "The Economic Times" },
+  { match: /(?:^|\.)livemint\.com$/i, label: "Mint" },
+  { match: /(?:^|\.)business-standard\.com$/i, label: "Business Standard" },
+  { match: /(?:^|\.)moneycontrol\.com$/i, label: "Moneycontrol" },
+  { match: /(?:^|\.)reuters\.com$/i, label: "Reuters" },
+  { match: /(?:^|\.)aljazeera\.com$/i, label: "Al Jazeera" },
+  { match: /(?:^|\.)bbc\.(?:com|co\.uk)$/i, label: "BBC News" },
+  { match: /(?:^|\.)ndtv\.com$/i, label: "NDTV" },
+  { match: /(?:^|\.)hindustantimes\.com$/i, label: "Hindustan Times" },
+];
+
 const sanitizeText = (txt: string) =>
   (txt || "")
     .replace(/\u2014/g, "-")
@@ -42,6 +72,13 @@ const sanitizeText = (txt: string) =>
     .replace(/&amp;amp;/g, "&")
     .replace(/&#x27;/g, "'")
     .replace(/&quot;/g, '"');
+
+const escapeHtmlText = (txt: string) =>
+  (txt || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
 const stripHtmlToText = (html: string) =>
   html
@@ -191,14 +228,17 @@ function cleanParagraphList(rawParagraphs: unknown): string[] {
     ? rawParagraphs.map((p) => String(p ?? ""))
     : typeof rawParagraphs === "string"
       ? rawParagraphs
-        .split(/(?:<\/p>\s*<p[^>]*>|\n{2,})/i)
-        .map((p) => p.trim())
+          .split(/(?:<\/p>\s*<p[^>]*>|\n{2,})/i)
+          .map((p) => p.trim())
       : [];
 
   return list
     .map((raw) => {
       const text = sanitizeText(raw)
-        .replace(/<\/?(p|div|section|article|h[1-6]|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|br|hr)\b[^>]*>/gi, " ")
+        .replace(
+          /<\/?(p|div|section|article|h[1-6]|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|br|hr)\b[^>]*>/gi,
+          " "
+        )
         .replace(/\s+/g, " ")
         .trim();
       return sanitizeHtml(text).trim();
@@ -208,6 +248,104 @@ function cleanParagraphList(rawParagraphs: unknown): string[] {
 
 const paragraphsToHtml = (paragraphs: string[]) =>
   paragraphs.map((p) => `<p>${p}</p>`).join("");
+
+function extractUrlCitations(responseOutput: any[]): string[] {
+  const found: string[] = [];
+  for (const item of responseOutput || []) {
+    if (item?.type === "message") {
+      for (const part of item.content || []) {
+        if (part?.type === "output_text") {
+          for (const ann of part.annotations || []) {
+            if (ann?.type === "url_citation" && typeof ann.url === "string") {
+              const clean = ann.url.replace(/[?&]utm_[^&]+/gi, "").replace(/[?&]$/, "").trim();
+              if (/^https?:\/\//i.test(clean) && !found.includes(clean)) {
+                found.push(clean);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+function formatSourceLabel(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+
+    for (const entry of KNOWN_SOURCE_LABELS) {
+      if (entry.match.test(host)) return entry.label;
+    }
+
+    for (const rule of COMPANY_LINK_RULES) {
+      try {
+        const ruleHost = new URL(rule.url).hostname.replace(/^www\./i, "").toLowerCase();
+        if (host === ruleHost || host.endsWith(`.${ruleHost}`)) {
+          return rule.name;
+        }
+      } catch {
+        // ignore invalid company rule URL
+      }
+    }
+
+    return host;
+  } catch {
+    return "Source";
+  }
+}
+
+/**
+ * Builds a crisp, clickable bottom "Reference / Source:" paragraph whenever verified
+ * external source URLs exist, deduplicating identical URLs and avoiding private hosts.
+ */
+function buildReferenceFooterHtml(urls: string[]): string {
+  const uniqueLinks: Array<{ url: string; label: string }> = [];
+  const seenUrls = new Set<string>();
+  const seenLabels = new Map<string, number>();
+
+  for (const raw of urls) {
+    try {
+      const parsed = new URL(raw);
+      if (!/^https?:$/.test(parsed.protocol) || isPrivateHost(parsed.hostname)) continue;
+      const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+      if (
+        host === "google.com" ||
+        host.endsWith(".google.com") ||
+        host === "bing.com" ||
+        host === "duckduckgo.com" ||
+        host === "t.co"
+      ) {
+        continue;
+      }
+      const normalized = parsed.toString().replace(/#.*$/, "");
+      if (seenUrls.has(normalized)) continue;
+      seenUrls.add(normalized);
+
+      const baseLabel = formatSourceLabel(normalized);
+      const count = (seenLabels.get(baseLabel) || 0) + 1;
+      seenLabels.set(baseLabel, count);
+      const displayLabel = count > 1 ? `${baseLabel} (${count})` : baseLabel;
+
+      uniqueLinks.push({ url: normalized, label: displayLabel });
+      if (uniqueLinks.length >= MAX_REFERENCE_LINKS) break;
+    } catch {
+      // skip invalid URL
+    }
+  }
+
+  if (uniqueLinks.length === 0) return "";
+
+  const anchors = uniqueLinks
+    .map(
+      ({ url, label }) =>
+        `<a href="${escapeHtmlText(url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtmlText(label)}</a>`
+    )
+    .join(", ");
+
+  return `<p><strong>Reference / Source:</strong> ${anchors}</p>`;
+}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -241,32 +379,48 @@ export async function POST(request: NextRequest) {
     });
 
     // ------------------------------------------------------------------
-    // STEP 1: Collect verified source material (pasted text + linked pages + web search if short)
+    // STEP 1: Deeply classify admin input, fetch any linked pages, and gather
+    //         strictly verified supporting reference information.
     // ------------------------------------------------------------------
-    const urls = Array.from(new Set(writeup.match(/https?:\/\/[^\s<>"')]+/g) || [])).slice(0, MAX_URLS);
-    const userText = writeup.replace(/https?:\/\/[^\s<>"')]+/g, " ").replace(/\s+/g, " ").trim();
+    const urls = Array.from(new Set(writeup.match(/https?:\/\/[^\s<>"')]+/g) || [])).slice(
+      0,
+      MAX_URLS
+    );
+    const userText = writeup
+      .replace(/https?:\/\/[^\s<>"')]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const userWordCount = countWords(userText);
 
     console.log(
-      `[AI News Generator] Step 1: collecting source material (${urls.length} url(s), ${userText.length} chars of text)...`
+      `[AI News Generator] Step 1: analyzing admin input (${urls.length} url(s), ${userText.length} chars / ${userWordCount} words)...`
     );
 
     const fetchedResults = await Promise.all(urls.map(fetchArticleText));
     const fetchedPages = fetchedResults.filter(Boolean) as string[];
-    const sources: string[] = urls.filter((_, i) => !!fetchedResults[i]);
+    const fetchedChars = fetchedPages.reduce((n, p) => n + p.length, 0);
 
-    let sourceMaterial = "";
+    // Preserve admin-provided valid URLs as top-priority reference links
+    const sources: string[] = [];
+    for (const u of urls) {
+      const clean = u.replace(/[?&]utm_[^&]+/gi, "").replace(/[?&]$/, "").trim();
+      if (/^https?:\/\//i.test(clean) && !sources.includes(clean)) {
+        sources.push(clean);
+      }
+    }
+
+    const hasSubstantialAdminText =
+      userWordCount >= MIN_ADMIN_DESCRIPTION_WORDS ||
+      userText.length >= MIN_ADMIN_DESCRIPTION_CHARS;
+    const hasScrapedArticle = fetchedChars >= MIN_FETCHED_SOURCE_CHARS;
+
+    let supplementaryReferenceNotes = "";
     let mode: "provided" | "researched" = "provided";
 
-    const providedChars = userText.length + fetchedPages.reduce((n, p) => n + p.length, 0);
-
-    if (providedChars >= MIN_SOURCE_CHARS) {
-      sourceMaterial = [userText && `ADMIN-PROVIDED TEXT:\n${userText}`, ...fetchedPages]
-        .filter(Boolean)
-        .join("\n\n---\n\n");
-    } else {
-      // Short topic / headline or unscrapable link: fetch strictly verified facts via web search
+    if (!hasSubstantialAdminText && !hasScrapedArticle) {
+      // Case A: Short headline / brief topic / unscrapable link -> full fact-checking search
       mode = "researched";
-      console.log("[AI News Generator] Researching verified facts with web search...");
+      console.log("[AI News Generator] Case A: short topic/link -> researching verified facts...");
 
       const research = await openai.responses.create({
         model: PRIMARY_MODEL,
@@ -282,125 +436,203 @@ export async function POST(request: NextRequest) {
         input: [
           {
             role: "system",
-            content: `You are a Legal News Fact- Checker for AMA Connect(India).Today's date is ${today}.
-Use web search to find the ACTUAL, specific news report, court order, or legal development matching the exact topic/ link provided by the editor.
-Prioritize authoritative sources: Bar & Bench, LiveLaw, SCC Online, Supreme Court / High Court portals, The Hindu, Indian Express, Economic Times, PTI / ANI, and PIB.
+            content: `You are a Legal News Fact-Checker for AMA Connect (India). Today's date is ${today}.
+Use web search to find the ACTUAL, specific news report, court order, or legal development matching the exact topic/link provided by the editor.
+Prioritize authoritative sources: Bar & Bench, LiveLaw, SCC Online, Supreme Court / High Court portals, SEBI/RBI/PIB/official portals, The Hindu, Indian Express, Economic Times, PTI / ANI.
 
-Compile a CONCISE, VERIFIED FACT SHEET(200 - 400 words) containing ONLY facts directly about this exact topic:
-      1. CORE EVENT: Exact court / authority / entity, bench / coram(only if reported), parties / names, date, and what happened.
-2. ESSENTIAL DETAILS: Key facts, specific issue, cited statutory provision / order(only if reported), and any short verbatim quote if present.
-3. OUTCOME / NEXT STEP: Final order, direction, or immediate status.
+Compile a VERIFIED FACT SHEET (220-420 words) containing ONLY verified facts directly about this exact topic:
+1. CORE EVENT: Exact court / authority / firm / entity, bench / coram (only if reported), parties / names, date, deal value / figures, and what happened.
+2. ESSENTIAL DETAILS: Key facts, specific issue, cited statutory provision / section / order (only if reported), and any short verbatim quote if present.
+3. REFERENCE CONTEXT & OUTCOME: Final order, operative direction, immediate status, and brief verified legal/regulatory reference context directly relevant to this topic.
 
 STRICT RULES:
-- Stay 100% locked to the exact topic requested. Do NOT pull in unrelated cases, broad legal history, or extra commentary.
-- Report ONLY verifiable facts from the search results. NEVER invent case numbers, names, dates, sections, or quotes.
+- Stay 100% locked to the exact topic requested. Do NOT pull in unrelated cases or broad filler history.
+- Report ONLY verifiable facts from search results. NEVER invent case numbers, names, dates, sections, or quotes.
 - If no verifiable news report exists for this exact topic, reply with exactly: NO_NEWS_FOUND`,
           },
           {
             role: "user",
             content: `Exact topic / headline / link to verify: ${userText || writeup}${
-              fetchedPages.length ? `\n\nExtracted page content:\n${fetchedPages.join("\n\n")}` : ""
+              fetchedPages.length
+                ? `\n\nExtracted page content:\n${fetchedPages.join("\n\n")}`
+                : ""
             }`,
           },
         ],
       });
 
-  const notes = (research.output_text || "").trim();
-  if (!notes || (/NO_NEWS_FOUND/i.test(notes) && providedChars < 200)) {
-    return NextResponse.json(
-      {
-        error:
-          "No actual news report could be found for this topic. Paste the real article text or a link to the news report and try again.",
-      },
-      { status: 422 }
-    );
-  }
+      const notes = (research.output_text || "").trim();
+      if (!notes || (/NO_NEWS_FOUND/i.test(notes) && userWordCount < 15 && fetchedPages.length === 0)) {
+        return NextResponse.json(
+          {
+            error:
+              "No actual news report could be found for this topic. Paste the article text, detailed description, or a verified link and try again.",
+          },
+          { status: 422 }
+        );
+      }
 
-  for (const item of research.output || []) {
-    if (item.type === "message") {
-      for (const part of item.content || []) {
-        if (part.type === "output_text") {
-          for (const ann of part.annotations || []) {
-            if (ann.type === "url_citation" && ann.url) {
-              const clean = ann.url.replace(/[?&]utm_[^&]+/g, "");
-              if (!sources.includes(clean)) sources.push(clean);
-            }
+      supplementaryReferenceNotes = notes;
+      for (const citedUrl of extractUrlCitations(research.output || [])) {
+        if (!sources.includes(citedUrl)) sources.push(citedUrl);
+      }
+    } else if (hasSubstantialAdminText) {
+      // Case B: Admin provided real description/notes/press release -> admin input is 100% primary truth.
+      // Run a non-blocking supplementary reference lookup for brief verified supporting context & official reference links.
+      mode = "provided";
+      console.log(
+        "[AI News Generator] Case B: substantial admin description provided -> running supplementary reference lookup..."
+      );
+
+      try {
+        const refLookup = await openai.responses.create({
+          model: HELPER_MODEL,
+          reasoning: { effort: "low" },
+          tools: [
+            {
+              type: "web_search_preview",
+              search_context_size: "medium",
+              user_location: { type: "approximate", country: "IN", timezone: "Asia/Kolkata" },
+            },
+          ],
+          tool_choice: "auto",
+          input: [
+            {
+              role: "system",
+              content: `You are a Supplementary Legal Reference Researcher for AMA Connect (India). Today's date is ${today}.
+The admin has ALREADY provided the primary news facts. Your ONLY job is to find BRIEF, STRICTLY VERIFIED supporting reference context (80 to 160 words max) that adds helpful legal, regulatory, statutory, or entity background directly relevant to the admin's input.
+
+Examples of helpful supplementary reference info:
+- Exact statutory/regulatory background of an Act, section, circular, or regulator (e.g. SEBI/RBI/DPDP/IBC/BNS) mentioned by the admin.
+- Brief verified factual background on the court, company, law firm, or prior milestone directly connected to this development.
+- Corroborating official/authoritative source links if this development or referenced statute/order is publicly available.
+
+HARD RULES:
+- NEVER contradict, alter, or override ANY fact, name, figure, or date given by the admin.
+- The admin's input may be an exclusive or newly released announcement not yet in search results. That is COMPLETELY FINE — do NOT claim it didn't happen and do NOT pull in unrelated news stories.
+- If no directly relevant reference background is found, reply with exactly: NO_EXTRA_REFERENCE`,
+            },
+            {
+              role: "user",
+              content: `ADMIN-PROVIDED INFORMATION:\n${userText.slice(0, 6000)}`,
+            },
+          ],
+        });
+
+        const refText = (refLookup.output_text || "").trim();
+        if (refText && !/NO_EXTRA_REFERENCE/i.test(refText)) {
+          supplementaryReferenceNotes = refText;
+          for (const citedUrl of extractUrlCitations(refLookup.output || [])) {
+            if (!sources.includes(citedUrl)) sources.push(citedUrl);
           }
         }
+      } catch (refErr: any) {
+        // Non-blocking: admin input is already complete and authoritative
+        console.warn(
+          "[AI News Generator] Supplementary reference lookup skipped:",
+          refErr?.message || refErr
+        );
       }
     }
-  }
 
-  sourceMaterial = [
-    notes && `VERIFIED RESEARCH NOTES(${ today }): \n${ notes }`,
-    userText && `ADMIN - PROVIDED TEXT: \n${ userText }`,
-    ...fetchedPages,
-  ]
-    .filter(Boolean)
-    .join("\n\n---\n\n");
-}
+    // Build clearly separated material blocks so the editor model treats ADMIN INPUT as #1 authority
+    const materialBlocks: string[] = [];
+    if (userText) {
+      materialBlocks.push(
+        `=== PRIMARY SOURCE (100% MANDATORY — ADMIN-PROVIDED INFORMATION) ===\n${userText}`
+      );
+    }
+    if (fetchedPages.length > 0) {
+      materialBlocks.push(
+        `=== LINKED SOURCE PAGE CONTENT ===\n${fetchedPages.join("\n\n---\n\n")}`
+      );
+    }
+    if (supplementaryReferenceNotes) {
+      materialBlocks.push(
+        `=== ${
+          mode === "researched"
+            ? `VERIFIED RESEARCH FACTS (${today})`
+            : `VERIFIED SUPPLEMENTARY REFERENCE INFO (${today} — supportive background only, NEVER override primary admin input)`
+        } ===\n${supplementaryReferenceNotes}`
+      );
+    }
+    const sourceMaterial = materialBlocks.join("\n\n");
 
-// ------------------------------------------------------------------
-// STEP 2: Generate Strictly Concise 3-4 Paragraph News Report + Aligned Metadata
-// ------------------------------------------------------------------
-console.log(
-  `[AI News Generator] Step 2: generating strictly concise 3-4 paragraph news brief with ${ PRIMARY_MODEL }(mode: ${ mode })...`
-);
+    const isRichInput =
+      userText.length >= RICH_INPUT_CHARS || fetchedChars >= 1200;
+    const paragraphGuidance = isRichInput
+      ? "Write 4 to 6 crisp, well-structured paragraphs (~260 to 520 words) so EVERY SINGLE fact, name, figure, quote, and detail from the admin's input is cleanly preserved alongside concise supporting reference context."
+      : "Write 3 to 4 crisp, well-structured paragraphs (~160 to 300 words), expanding to 5 paragraphs ONLY if needed to retain 100% of the admin's provided facts plus brief reference context.";
 
-  const draftCompletion = await openai.chat.completions.create({
-    model: PRIMARY_MODEL,
-    reasoning_effort: "low",
-    max_completion_tokens: 4096,
-    response_format: { type: "json_object" },
-    messages: [
-      {
-        role: "system",
-          content: `You are a Senior Legal News Editor at AMA Connect(https://www.amaconnect.in/), an Indian legal news platform. Today's date is ${today}.
+    // ------------------------------------------------------------------
+    // STEP 2: Deep Admin-Input Analysis + 100%-Fidelity Reframing Draft
+    // ------------------------------------------------------------------
+    console.log(
+      `[AI News Generator] Step 2: deeply analyzing input & reframing news with ${PRIMARY_MODEL} (mode: ${mode}, rich: ${isRichInput})...`
+    );
 
-            Your job is to produce an EXTREMELY CONCISE, TO - THE - POINT, FACT - ONLY legal news brief strictly locked to the exact topic in the SOURCE MATERIAL.
+    const draftCompletion = await openai.chat.completions.create({
+      model: PRIMARY_MODEL,
+      reasoning_effort: "low",
+      max_completion_tokens: 4096,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content: `You are a Senior Legal News Editor at AMA Connect (https://www.amaconnect.in/), an Indian legal news platform. Today's date is ${today}.
+
+Your job is to DEEPLY ANALYZE all information provided by the admin, reframe it into crisp, authoritative, publication-ready legal news journalism, retain 100% of the admin's facts without omitting a single detail, and cleanly integrate brief verified supporting reference context where available.
 
 ================================================================================
 MANDATORY HARD RULES (ZERO EXCEPTIONS):
 ================================================================================
-1. **STRICTLY 3 OR 4 PARAGRAPHS ONLY ("paragraphs" array of length 3 or 4)**:
-   - Return an array of **EXACTLY 3 or 4** short, crisp paragraph strings.
-   - Each paragraph MUST be **2 to 3 concise sentences (~40 to 65 words)**.
-   - Total body length MUST stay strictly around **140 to 250 words** (never exceed 275 words).
-   - Paragraph breakdown:
-     * Paragraph 1 (Lede): What happened, which Court/Authority/Entity acted, and the exact ruling or core development.
-     * Paragraph 2 (Essential Facts): Only the key factual details, parties, bench/coram, or core dispute strictly tied to this topic.
-     * Paragraph 3 (Reasoning / Key Point): The core legal reasoning, key statutory provision cited, or primary verified quote/observation from the source.
-     * Paragraph 4 (Outcome / Next Step - OPTIONAL): Include ONLY if the source has a distinct verified operative direction, next date, or immediate outcome. If 3 paragraphs cover all essential facts cleanly, return ONLY 3 paragraphs - NEVER pad or stretch to 4.
+1. **DEEP ANALYSIS & 100% ADMIN INPUT RETENTION (HIGHEST PRIORITY)**:
+   - FIRST, carefully inspect the "PRIMARY SOURCE (ADMIN-PROVIDED INFORMATION)" section (and any linked source page) and extract EVERY SINGLE atomic fact into the "adminFactInventory" JSON array:
+     * Every person name & exact designation/role (lawyers, partners, associates, judges, counsel, executives, founders, officials)
+     * Every organization, law firm, company, investor, court, tribunal, or regulator
+     * Every figure, deal valuation (₹ / $ / %), timeline, date, case number, Act/section, and location
+     * Every specific legal point, argument, order, outcome, deal structure, or quote mentioned by the admin
+   - SECOND, reframe those facts into clean, well-structured, neutral third-person news prose in "paragraphs".
+   - **100% COVERAGE REQUIREMENT**: EVERY SINGLE fact in "adminFactInventory" MUST appear accurately in "paragraphs". NEVER drop, skip, blur, or over-summarize away names, team members, designations, numbers, quotes, dates, or specific points provided by the admin!
+   - Reframe cleanly (do NOT dump raw unedited notes/bullets verbatim), while keeping the admin's exact meaning, angle, and 100% of their details intact.
 
-2. **ZERO HALLUCINATIONS & STRICT TOPIC LOCK**:
-   - Every single name, judge, court, case number, date, figure, Act/section, and direct quote MUST come explicitly from the SOURCE MATERIAL.
-   - If a detail is NOT in the SOURCE MATERIAL, OMIT IT completely. Never guess, infer, or add external background from memory.
-   - Stay 100% locked to the exact topic requested. ZERO tangential history, ZERO broad legal explainers, ZERO speculation, ZERO filler phrases (never write "In a landmark development", "In a significant move", "It is worth noting", "This highlights", etc.).
-   - Never mention AMA Connect or add any promotional/CTA sentence. Keep it 100% neutral third-person news reporting.
+2. **ADAPTIVE PARAGRAPH LENGTH (3 TO 6 CRISP PARAGRAPHS)**:
+   - ${paragraphGuidance}
+   - Each paragraph MUST be readable and crisp (2 to 4 clear sentences).
+   - Logical journalistic structure:
+     * Paragraph 1 (Lede): Clear, active-voice summary of the core development/announcement/ruling directly framed from the admin's input.
+     * Middle Paragraphs (Full Detail Coverage): Thoroughly and cleanly cover 100% of the admin-provided facts — parties, deal/case specifics, counsel/team members & roles, figures, arguments/reasoning, dates, and quotes.
+     * Supporting Reference Context (woven cleanly where helpful): Include 1 concise paragraph (or integrated sentences) adding strictly verified reference context from the VERIFIED SUPPLEMENTARY REFERENCE INFO / linked source (e.g., relevant statutory/regulatory context, background of the provision/court/entity, or practical legal significance strictly grounded in verified info) — NEVER overshadowing or contradicting the admin's input.
 
-3. **STRICT TOPIC-MATCHED HEADLINE, SUMMARY & CATEGORY TAGS**:
-   - "title": Crisp, factual, active-voice news headline (60 to 105 characters) that directly mirrors the exact topic and core fact.
-   - "description": Concise 1-to-2 sentence summary (120 to 220 characters) covering only the essential takeaway.
+3. **ZERO HALLUCINATIONS & ZERO CONTRADICTIONS**:
+   - The admin's provided facts are 100% authoritative. NEVER alter, contradict, or replace admin-supplied names, numbers, dates, or claims.
+   - Any supporting reference detail MUST come strictly from the provided source/reference blocks. NEVER invent case numbers, sections, dates, names, quotes, or URLs from memory.
+   - Avoid filler clichés ("In a landmark development", "In a significant move", "It is worth noting", "This underscores").
+   - Never mention "AMA Legal Solutions" and never add promotional CTA sentences.
+
+4. **STRICT TOPIC-MATCHED HEADLINE, SUMMARY & CATEGORY TAGS**:
+   - "title": Crisp, factual, active-voice news headline (55 to 110 characters) directly reflecting the admin's exact core news angle.
+   - "description": Concise 1-to-2 sentence summary (120 to 230 characters) capturing the primary takeaway.
    - "slug": Clean URL-friendly kebab-case slug derived from the headline.
    - "categories": Choose ONLY the **1 (or at most 2 if both directly apply)** exact matching category tag(s) strictly from:
      * "Supreme Court" - ONLY if directly about the Supreme Court of India.
      * "High Court" - ONLY if directly about an Indian High Court.
      * "Legislation" - ONLY if directly about a Bill, Act, Parliament, ordinance, statutory amendment, or official notification/rule.
-     * "Corporate" - ONLY if directly about corporate law, NCLT/NCLAT, IBC, SEBI, CCI, M&A, companies, or law firm corporate deals.
+     * "Corporate" - ONLY if directly about corporate law, NCLT/NCLAT, IBC, SEBI, CCI, M&A, companies, funding/investments, or law firm corporate deals.
      * "Criminal" - ONLY if directly about criminal law, bail, FIR, arrest, BNS/BNSS/BSA, IPC/CrPC, or criminal proceedings.
      * "Legal Updates" - Use when it is a general legal/regulatory/tribunal update or does not strictly fit the narrower tags above.
-     Do NOT add loosely related extra tags.
 
-4. **CLEAN FORMATTING**:
-   - Inside each paragraph string, use plain text (you may use <strong> sparingly for key court/party names, and <a href="https://..."> ONLY for verified official URLs present in SOURCE MATERIAL).
-   - Do NOT include <p>, <h1>-<h6>, <ul>, <ol>, <li>, <blockquote>, <table>, bullet points, or a "Sources" section inside "paragraphs".
-   - Never use em dashes (—). Use normal hyphens (-), colons, or commas.
-   - Set "insufficient": true ONLY if the SOURCE MATERIAL contains no verifiable news or real topic.
+5. **CLEAN INLINE FORMATTING**:
+   - Inside each paragraph string, use clean prose (you may use <strong> sparingly for key party/firm/court names, and <a href="https://..."> ONLY for verified URLs present in the source blocks).
+   - Do NOT include <p>, <h1>-<h6>, <ul>, <ol>, <li>, <blockquote>, <table>, bullet symbols, or a "Reference / Source:" line inside "paragraphs" (the system appends the formatted Reference / Source footer automatically).
+   - Never use em dashes (—). Use standard hyphens (-), colons, or commas.
+   - Set "insufficient": true ONLY if BOTH the admin input AND the reference material contain zero usable news facts.
 
 Return ONLY this valid JSON object:
 {
   "insufficient": false,
   "reason": "",
+  "adminFactInventory": ["Fact 1...", "Fact 2..."],
   "title": "...",
   "description": "...",
   "slug": "...",
@@ -414,7 +646,7 @@ Return ONLY this valid JSON object:
         },
         {
           role: "user",
-          content: `${userText ? `EXACT TOPIC / EDITOR INPUT:\n${userText}\n\n` : ""}SOURCE MATERIAL (use ONLY verified facts from below):\n\n${sourceMaterial}`,
+          content: sourceMaterial,
         },
       ],
     } as any);
@@ -429,79 +661,132 @@ Return ONLY this valid JSON object:
       );
     }
 
-    if (parsed.insufficient) {
+    if (parsed.insufficient && !hasSubstantialAdminText) {
       return NextResponse.json(
         {
           error: `Not enough verifiable news information to write this report${
             parsed.reason ? `: ${sanitizeText(String(parsed.reason))}` : "."
-          } Paste the actual article text or a link and try again.`,
+          } Paste the actual article text, detailed description, or a link and try again.`,
         },
         { status: 422 }
       );
     }
 
+    const adminFactInventory: string[] = Array.isArray(parsed.adminFactInventory)
+      ? parsed.adminFactInventory
+          .map((f: unknown) => sanitizeText(String(f ?? "")).trim())
+          .filter(Boolean)
+      : [];
+
     let paragraphs = cleanParagraphList(parsed.paragraphs);
-    let currentWordCount = countWords(paragraphsToHtml(paragraphs));
 
     // ------------------------------------------------------------------
-    // STEP 2B: Strict Guardrail Pass (only if paragraph count isn't 3-4 or words > MAX_TARGET_WORDS)
+    // STEP 2B: 100% Admin-Fact Coverage & Structure Verification Pass
+    // Ensures ZERO details from admin input were omitted while keeping 3-6 crisp paragraphs.
     // ------------------------------------------------------------------
-    if (
+    const needsCoverageAudit =
+      userText.length >= 60 ||
       paragraphs.length < MIN_PARAGRAPHS ||
-      paragraphs.length > MAX_PARAGRAPHS ||
-      currentWordCount > MAX_TARGET_WORDS
-    ) {
+      paragraphs.length > MAX_PARAGRAPHS;
+
+    if (needsCoverageAudit) {
       console.log(
-        `[AI News Generator] Step 2B guardrail: normalizing ${paragraphs.length} para(s) / ${currentWordCount} words strictly to 3-4 concise paragraphs...`
+        `[AI News Generator] Step 2B coverage audit: verifying 100% admin fact retention (${adminFactInventory.length} inventoried facts, ${paragraphs.length} para(s))...`
       );
 
-      const normalizeCompletion = await openai.chat.completions.create({
-        model: HELPER_MODEL,
-        reasoning_effort: "low",
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: `You are a strict copy editor. Rewrite the DRAFT NEWS below into EXACTLY 3 or 4 crisp, factual paragraphs (total 140 to 240 words, 2 to 3 sentences per paragraph).
-RULES:
-- Use ONLY facts already present in the DRAFT NEWS and SOURCE MATERIAL. NEVER invent or add any new fact, name, date, section, or quote.
-- Remove every redundant word, filler phrase, or tangential background detail.
-- No headings, no bullet lists, no blockquotes, no <p> tags inside strings, no em dashes (—).
-- Return ONLY JSON: { "paragraphs": ["...", "...", "..."] } with 3 or 4 strings.`,
-          },
-          {
-            role: "user",
-            content: `SOURCE MATERIAL:\n${sourceMaterial.slice(0, 12000)}\n\n---\n\nDRAFT NEWS TO TIGHTEN INTO 3-4 PARAGRAPHS:\n${paragraphs.join("\n\n")}`,
-          },
-        ],
-      } as any);
-
       try {
-        const normalized = JSON.parse(normalizeCompletion.choices[0]?.message?.content || "{}");
-        const candidate = cleanParagraphList(normalized.paragraphs);
+        const auditCompletion = await openai.chat.completions.create({
+          model: HELPER_MODEL,
+          reasoning_effort: "low",
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content: `You are a strict Legal News Fact-Coverage Auditor.
+Compare the ADMIN-PROVIDED INFORMATION (and Fact Inventory) against the DRAFT ARTICLE paragraphs.
+
+YOUR AUDIT CHECKLIST:
+1. Check EVERY single name, role/designation, firm/company/court, number/amount, date, Act/section, quote, and point from ADMIN-PROVIDED INFORMATION.
+2. If ANY detail from the admin's input is missing, altered, or diluted in the DRAFT ARTICLE, weave EVERY missing admin fact cleanly and naturally into the paragraphs so 100% of admin information is accurately represented.
+3. Preserve brief verified supporting reference context already present in the draft, but NEVER invent any new fact not present in the source material.
+4. Keep the final article cleanly structured in **3 to 6** crisp, well-paced journalistic paragraphs (no headings, no bullet lists, no <p> tags inside strings, no "Reference / Source:" line, no em dashes —).
+5. If 100% of admin facts are ALREADY accurately covered AND paragraph count is between 3 and 6, set "allAdminFactsCovered": true and return the draft paragraphs unchanged.
+
+Return ONLY valid JSON:
+{
+  "allAdminFactsCovered": true,
+  "missingFactsAdded": [],
+  "paragraphs": ["Paragraph 1...", "Paragraph 2...", "Paragraph 3..."]
+}`,
+            },
+            {
+              role: "user",
+              content: `${
+                userText
+                  ? `ADMIN-PROVIDED INFORMATION (100% MUST BE PRESENT):\n${userText.slice(0, 8000)}\n\n`
+                  : ""
+              }${
+                adminFactInventory.length
+                  ? `EXTRACTED FACT INVENTORY:\n- ${adminFactInventory.join("\n- ")}\n\n`
+                  : ""
+              }${
+                supplementaryReferenceNotes
+                  ? `VERIFIED REFERENCE CONTEXT:\n${supplementaryReferenceNotes.slice(0, 4000)}\n\n`
+                  : ""
+              }DRAFT ARTICLE PARAGRAPHS:\n${paragraphs
+                .map((p, i) => `[P${i + 1}] ${p}`)
+                .join("\n\n")}`,
+            },
+          ],
+        } as any);
+
+        const audited = JSON.parse(auditCompletion.choices[0]?.message?.content || "{}");
+        const candidate = cleanParagraphList(audited.paragraphs);
         if (candidate.length >= MIN_PARAGRAPHS && candidate.length <= MAX_PARAGRAPHS) {
           paragraphs = candidate;
-          currentWordCount = countWords(paragraphsToHtml(paragraphs));
+          if (Array.isArray(audited.missingFactsAdded) && audited.missingFactsAdded.length > 0) {
+            console.log(
+              `[AI News Generator] Step 2B restored ${audited.missingFactsAdded.length} missing admin fact(s).`
+            );
+          }
         }
-      } catch {
-        // Fall through to deterministic guardrail below
+      } catch (auditErr: any) {
+        console.warn("[AI News Generator] Step 2B audit skipped:", auditErr?.message || auditErr);
       }
     }
 
-    // Final deterministic hard cap so output never exceeds 4 paragraphs
+    // Strip any stray AI-written "Reference / Source:" paragraph so our formatted footer never duplicates
+    paragraphs = paragraphs.filter(
+      (p) => !/^(?:<strong>)?\s*(?:references?|sources?|reference\s*\/\s*source)\s*:/i.test(p.trim())
+    );
+
+    // Final deterministic safety cap so output stays cleanly within 6 paragraphs without dropping facts
     if (paragraphs.length > MAX_PARAGRAPHS) {
-      paragraphs = paragraphs.slice(0, MAX_PARAGRAPHS);
+      const head = paragraphs.slice(0, MAX_PARAGRAPHS - 1);
+      const mergedTail = paragraphs.slice(MAX_PARAGRAPHS - 1).join(" ");
+      paragraphs = [...head, mergedTail];
     }
 
     const title = sanitizeText(String(parsed.title || "")).trim();
     const description = sanitizeText(String(parsed.description || "")).trim();
 
-    let htmlContent = injectCompanyWebsiteLinks(sanitizeHtml(paragraphsToHtml(paragraphs)));
+    // Inject verified company website links on article body paragraphs ONLY
+    const bodyHtml = injectCompanyWebsiteLinks(sanitizeHtml(paragraphsToHtml(paragraphs)));
 
-    const plainLength = htmlContent.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().length;
-    if (!title || !description || paragraphs.length === 0 || plainLength < 200) {
+    // Append clean clickable "Reference / Source:" line at the bottom when source URLs exist
+    const safeSources = sources.filter((u) => /^https?:\/\//i.test(u));
+    const referenceFooterHtml = buildReferenceFooterHtml(safeSources);
+    const htmlContent = sanitizeHtml(
+      referenceFooterHtml ? `${bodyHtml}${referenceFooterHtml}` : bodyHtml
+    );
+
+    const plainLength = bodyHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().length;
+    if (!title || !description || paragraphs.length === 0 || plainLength < 140) {
       return NextResponse.json(
-        { error: "The AI response was incomplete (missing title, summary or article body). Please try again." },
+        {
+          error:
+            "The AI response was incomplete (missing title, summary or article body). Please try again.",
+        },
         { status: 502 }
       );
     }
@@ -539,12 +824,11 @@ RULES:
       console.error("[AI News Generator] Slug uniqueness check failed:", dbErr);
     }
 
-    const safeSources = sources.filter((u) => /^https?:\/\//i.test(u));
-    const finalWordCount = countWords(htmlContent);
+    const finalWordCount = countWords(bodyHtml);
     const paragraphCount = paragraphs.length;
 
     console.log(
-      `[AI News Generator] Flow complete (${mode}, ${paragraphCount} paragraphs, ${finalWordCount} words, ${safeSources.length} source(s)).`
+      `[AI News Generator] Flow complete (${mode}, ${paragraphCount} paragraphs, ${finalWordCount} words, ${adminFactInventory.length} inventoried facts, ${safeSources.length} reference source(s)).`
     );
 
     return NextResponse.json({
@@ -555,6 +839,8 @@ RULES:
       categories,
       wordCount: finalWordCount,
       paragraphCount,
+      adminFactsCount: adminFactInventory.length,
+      hasReferenceFooter: Boolean(referenceFooterHtml),
       mode,
       sources: safeSources,
     });

@@ -286,6 +286,12 @@ export default function CustomNewsDashboard() {
 
         try {
           setIsGeneratingImage(true);
+          const articlePlainSnippet = (newArticle.content || "")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 260);
+
           const res = await fetch("/api/custom-news/generate-image", {
             method: "POST",
             headers: {
@@ -294,6 +300,7 @@ export default function CustomNewsDashboard() {
             body: JSON.stringify({
               title: newArticle.title.trim(),
               description: newArticle.description.trim(),
+              articleText: articlePlainSnippet,
               category: primaryCategory,
               baseImage: baseImage.trim(),
               isCollaboration: Boolean(newArticle.isCollaboration),
@@ -324,9 +331,11 @@ export default function CustomNewsDashboard() {
               urlToImage: data.imageUrl
             }));
             const modeLabels: Record<string, string> = {
-              photo_collab: "Top-Header Photo Poster (AMA Connect + Topic + Collaborator)",
-              photo_standard: "Top-Header Photo Poster (AMA Connect + Topic + Photo)",
-              editorial_collab: "Editorial Collaboration Poster (Collaborator Left + AMA Connect Right)",
+              photo_collab: "Top-Header Landscape Photo Poster (AMA Connect + Topic + Collaborator)",
+              photo_standard: "Top-Header Landscape Photo Poster (AMA Connect + Topic + Photo)",
+              photo_vertical_collab: "Portrait Split Photo Poster (Text & Collaborator Left + Photo Right)",
+              photo_vertical_standard: "Portrait Split Photo Poster (Text Left + Photo Right)",
+              editorial_collab: "Editorial Collaboration Poster (Headline + Summary + Collaborator Left)",
               editorial_visual: "Editorial Visual Poster (AMA Connect + Topic Visuals)",
             };
             const modeLabel = modeLabels[data.layoutMode] || "AMA Connect News Poster";
@@ -357,10 +366,10 @@ export default function CustomNewsDashboard() {
           setIsGenerating(true);
 
           const steps = [
-            "Collecting & verifying source facts...",
-            "Matching exact topic, headline & category tags...",
-            "Drafting concise 3-4 paragraph news brief...",
-            "Verifying factual accuracy & sanitizing output..."
+            "Deeply analyzing every detail in your input...",
+            "Gathering supporting verified reference info...",
+            "Reframing 100% of your facts into news prose...",
+            "Auditing fact coverage & appending reference links..."
           ];
 
           let currentStepIdx = 0;
@@ -407,10 +416,11 @@ export default function CustomNewsDashboard() {
           const sourceCount = Array.isArray(generated.sources) ? generated.sources.length : 0;
           const paraText = generated.paragraphCount ? `${generated.paragraphCount}-paragraph ` : '';
           const wcText = generated.wordCount ? ` (${generated.wordCount} words)` : '';
+          const refText = generated.hasReferenceFooter
+            ? ` with Reference / Source link${sourceCount > 1 ? 's' : ''}`
+            : '';
           alert(
-            `Concise ${paraText}news draft${wcText} generated from ${generated.mode === 'researched' ? 'verified news reports found online' : 'the text/links you provided'}` +
-            `${sourceCount ? ` (${sourceCount} verified source${sourceCount > 1 ? 's' : ''} checked)` : ''}. ` +
-            `Please review before publishing.`
+            `${paraText}news article${wcText} reframed from ${generated.mode === 'researched' ? 'verified online news reports' : '100% of your provided input'}${refText}. Please review before publishing.`
           );
 
         } catch (err: any) {
@@ -832,10 +842,10 @@ export default function CustomNewsDashboard() {
                         <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-amber-100 text-[#B8860B] text-xs font-bold animate-pulse">✨</span>
                         <div>
                           <h3 className="text-slate-800 text-sm font-bold uppercase tracking-wider">
-                            AI News Auto-Generator (Concise 3-4 Paragraphs)
+                            AI News Auto-Generator (100% Input-Faithful + References)
                           </h3>
                           <p className="text-slate-500 text-[11px] mt-0.5 leading-relaxed normal-case">
-                            Paste article text, a news link, or a headline/topic. AI writes a strictly factual, to-the-point 3-4 paragraph news brief locked to your topic with zero filler or hallucinations, and auto-assigns exact matching category tags.
+                            Paste your description, press notes, deal details, or a news link. AI deeply analyzes and reframes 100% of your provided facts into 3-6 crisp journalistic paragraphs, adds relevant verified reference context, and appends a clean Reference / Source link line when source URLs exist.
                           </p>
                         </div>
                       </div>
@@ -845,7 +855,7 @@ export default function CustomNewsDashboard() {
                       <textarea
                         value={writeupInput}
                         onChange={(e) => setWriteupInput(e.target.value)}
-                        placeholder="Paste the news article text and/or its link (https://...), or enter a specific headline to research, e.g. 'Supreme Court verdict on ...'"
+                        placeholder="Paste your news description, press release, deal team details, and/or source link (https://...), or enter a headline to research..."
                         className="w-full bg-white border border-amber-200/50 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#B8860B] focus:ring-1 focus:ring-[#B8860B]/20 transition-all text-slate-800 placeholder:text-slate-400 min-h-[100px] resize-y shadow-inner shadow-slate-50/50"
                       />
 
@@ -1127,11 +1137,11 @@ export default function CustomNewsDashboard() {
                         <span>
                           {baseImage.trim()
                             ? newArticle.isCollaboration && (newArticle.collaboratorLogo?.trim() || newArticle.collaboratorName?.trim())
-                              ? 'Top header (AMA Connect left + Topic + Collaborator right) above full photo'
-                              : 'Top header (AMA Connect left + Topic) above full photo'
+                              ? 'Landscape photo: top header + photo | Portrait/person photo: text & collaborator left + photo right'
+                              : 'Landscape photo: top header + photo | Portrait/person photo: text left + photo right'
                             : newArticle.isCollaboration && (newArticle.collaboratorLogo?.trim() || newArticle.collaboratorName?.trim())
-                              ? 'Editorial card (AMA Connect top-right + Headline + Collaborator left)'
-                              : 'Editorial visual card (AMA Connect top-right + Headline + AI topic visuals)'}
+                              ? 'Editorial card (News badge + Headline + Summary + larger seamless Collaborator logo)'
+                              : 'Editorial visual card (News badge + Headline + Summary + AI topic visuals)'}
                         </span>
                       </div>
                     </div>
