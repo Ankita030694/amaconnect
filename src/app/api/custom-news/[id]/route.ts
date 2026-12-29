@@ -117,7 +117,7 @@ export async function DELETE(request: Request, { params }: any) {
     const { id } = await params;
     const deletedArticle = await CustomNews.findByIdAndDelete(id);
     if (!deletedArticle) return NextResponse.json({ error: "Not found" }, { status: 404 });
-    invalidateCustomNewsCache();
+    invalidateCustomNewsCache(deletedArticle.slug || undefined);
 
     try {
       revalidatePath("/news");

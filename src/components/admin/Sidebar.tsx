@@ -11,7 +11,8 @@ import {
   LogOut, 
   User,
   ClipboardList,
-  Newspaper
+  Newspaper,
+  PenTool
 } from "lucide-react";
 
 export default function Sidebar() {
@@ -22,6 +23,7 @@ export default function Sidebar() {
     { name: "Manage Leads", href: "/authority/leads", icon: ClipboardList },
     { name: "Manage Blogs", href: "/authority/blogs", icon: FileText },
     { name: "Manage News", href: "/authority/news", icon: Newspaper },
+    { name: "Write Articles", href: "/authority/articles", icon: PenTool },
     { name: "Lawyer Interviews", href: "/authority/interviews", icon: Tv },
   ];
 

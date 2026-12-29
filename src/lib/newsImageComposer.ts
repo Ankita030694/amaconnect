@@ -17,7 +17,10 @@ export type PosterLayoutMode =
   | "photo_vertical_collab"
   | "photo_vertical_standard"
   | "editorial_collab"
-  | "editorial_visual";
+  | "editorial_visual"
+  | "article_split";
+
+export type PosterLayoutVariant = "auto" | "article_split";
 
 export interface ComposeNewsPosterOptions {
   headline: string;
@@ -25,6 +28,10 @@ export interface ComposeNewsPosterOptions {
   category?: string;
   /** Optional explicit news-specific badge override (derived from topic/AI) */
   badgeLabel?: string;
+  /** Layout variant: "auto" (default smart news routing) or "article_split" (uniform left-text + right-photo for all aspect ratios) */
+  layoutVariant?: PosterLayoutVariant;
+  /** Person / Author name displayed alongside the title on the left in article_split mode */
+  authorName?: string;
   // Mode 1: Admin-uploaded/provided base photo (landscape team banner OR portrait/square photo)
   baseImageBuffer?: Buffer | null;
   baseImageMimeType?: string;
@@ -660,6 +667,8 @@ export async function composeNewsPoster(
   );
   const badgeLabel = cleanText(options.badgeLabel || inferredBadge.label).toUpperCase();
   const collabName = cleanText(options.collaboratorName || "");
+  const authorName = cleanText(options.authorName || "");
+  const isArticleSplit = options.layoutVariant === "article_split";
 
   const basePhotoInfo = bufferToSupportedDataUri(
     options.baseImageBuffer,
@@ -694,6 +703,9 @@ export async function composeNewsPoster(
   const h = React.createElement;
 
   const resolveMode = (useBasePhoto: boolean): PosterLayoutMode => {
+    if (isArticleSplit) {
+      return "article_split";
+    }
     if (useBasePhoto && basePhotoInfo) {
       if (isVerticalBasePhoto) {
         return isCollab ? "photo_vertical_collab" : "photo_vertical_standard";
@@ -703,7 +715,7 @@ export async function composeNewsPoster(
     return isCollab ? "editorial_collab" : "editorial_visual";
   };
 
-  /** Shared top-left news-specific badge ribbon. */
+  /** Shared top-left news-specific badge ribbon sized strictly to content. */
   const renderTopicBadge = () =>
     h(
       "div",
@@ -715,7 +727,7 @@ export async function composeNewsPoster(
           backgroundColor: "#30261C",
           borderLeft: "6px solid #C9A227",
           borderRadius: "4px 10px 10px 4px",
-          padding: "9px 24px 9px 18px",
+          padding: "8px 16px 8px 14px",
           alignSelf: "flex-start",
         },
       },
@@ -1559,12 +1571,238 @@ export async function composeNewsPoster(
     );
   };
 
+  /**
+   * Article Split Layout (uniform for BOTH portrait & landscape single images):
+   * Left: Caption Badge (VIEW POINT / ARTICLE) + Article Title + Person/Author Name (+ optional Collaborator)
+   * Right: AMA Connect Logo top-right + Single Uploaded Photo (or AI illustration)
+   */
+  const buildArticleSplitElement = (
+    useBasePhoto: boolean,
+    usePartnerImage: boolean,
+    useAiIllustration: boolean
+  ) => {
+    const amaSize = computeFittedDimensions(450, 141, 152, 48);
+    const headlineTypo = getSplitColumnTypography(options.headline);
+    const cleanPersonName = trimAtWordBoundary(authorName, 56);
+    const deckText = getCleanDeckSubtitle(
+      options.headline,
+      options.subtitle,
+      isCollab ? 150 : 185
+    );
+
+    const activeMedia =
+      useBasePhoto && basePhotoInfo
+        ? basePhotoInfo
+        : useAiIllustration && illustrationInfo
+          ? illustrationInfo
+          : { dataUri: FALLBACK_ILLUSTRATION_DATA_URI, width: 400, height: 400 };
+
+    // Right image viewport: leaves room cleanly below the photo when person name is present
+    const fittedMedia = computeFittedDimensions(
+      activeMedia.width,
+      activeMedia.height,
+      436,
+      cleanPersonName ? 430 : 482
+    );
+
+    return h(
+      "div",
+      {
+        style: {
+          width: POSTER_WIDTH,
+          height: POSTER_HEIGHT,
+          display: "flex",
+          flexDirection: "column",
+          backgroundColor: "#FFFFFF",
+          fontFamily: serifFontFamily,
+          overflow: "hidden",
+        },
+      },
+      h(
+        "div",
+        {
+          style: {
+            width: "100%",
+            flex: 1,
+            display: "flex",
+            flexDirection: "row",
+            justifyContent: "space-between",
+            padding: "30px 44px 26px 48px",
+            gap: 32,
+          },
+        },
+        // LEFT COLUMN: Caption Badge + Article Title + Person/Author Name
+        h(
+          "div",
+          {
+            style: {
+              width: 636,
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+            },
+          },
+          renderTopicBadge(),
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                justifyContent: "center",
+                flex: 1,
+                paddingTop: 16,
+                paddingBottom: isCollab ? 14 : 8,
+              },
+            },
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: headlineTypo.fontSize,
+                  fontWeight: 700,
+                  lineHeight: headlineTypo.lineHeight,
+                  color: "#1E1711",
+                  display: "flex",
+                  width: "100%",
+                },
+              },
+              headlineTypo.text
+            ),
+            h("div", {
+              style: {
+                width: 82,
+                height: 4,
+                borderRadius: 999,
+                backgroundColor: "#C9A227",
+                marginTop: 20,
+                marginBottom: deckText ? 18 : 0,
+                display: "flex",
+              },
+            }),
+            deckText
+              ? h(
+                  "div",
+                  {
+                    style: {
+                      fontSize: 21,
+                      fontWeight: 400,
+                      lineHeight: 1.4,
+                      color: "#4A4036",
+                      display: "flex",
+                      width: "100%",
+                    },
+                  },
+                  deckText
+                )
+              : null
+          ),
+          isCollab
+            ? h(
+                "div",
+                {
+                  style: {
+                    width: "100%",
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "flex-start",
+                  },
+                },
+                renderSeamlessPartnerMark(usePartnerImage, "split")
+              )
+            : null
+        ),
+        // RIGHT COLUMN: AMA Connect Logo + Single Image + Person Name Below Photo
+        h(
+          "div",
+          {
+            style: {
+              width: 440,
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-end",
+              justifyContent: "space-between",
+              gap: 14,
+              flexShrink: 0,
+            },
+          },
+          h("img", {
+            src: AMA_LOGO_DATA_URI,
+            width: amaSize.width,
+            height: amaSize.height,
+            style: { objectFit: "contain", flexShrink: 0 },
+          }),
+          h(
+            "div",
+            {
+              style: {
+                width: "100%",
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-end",
+                justifyContent: "center",
+                gap: 10,
+              },
+            },
+            h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 16,
+                  border: "1.5px solid #EAE0CC",
+                  backgroundColor: "#FAF8F3",
+                  overflow: "hidden",
+                },
+              },
+              h("img", {
+                src: activeMedia.dataUri,
+                width: fittedMedia.width,
+                height: fittedMedia.height,
+                style: { objectFit: "contain" },
+              })
+            ),
+            cleanPersonName
+              ? h(
+                  "div",
+                  {
+                    style: {
+                      width: fittedMedia.width,
+                      fontSize: 22,
+                      fontWeight: 700,
+                      lineHeight: 1.2,
+                      color: "#1E1711",
+                      textAlign: "center",
+                      display: "flex",
+                      justifyContent: "center",
+                    },
+                  },
+                  cleanPersonName
+                )
+              : null
+          )
+        )
+      ),
+      renderBottomBar()
+    );
+  };
+
   const buildPosterElement = (
     useBasePhoto: boolean,
     usePartnerImage: boolean,
     useAiIllustration: boolean
   ) => {
     const mode = resolveMode(useBasePhoto);
+    if (mode === "article_split") {
+      return buildArticleSplitElement(useBasePhoto, usePartnerImage, useAiIllustration);
+    }
     if (mode === "photo_vertical_collab" || mode === "photo_vertical_standard") {
       return buildMode1VerticalElement(usePartnerImage);
     }

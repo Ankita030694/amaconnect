@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { FileText, Tv, Shield, ArrowUpRight, HelpCircle, Activity, ClipboardList } from "lucide-react";
+import { FileText, Tv, Shield, ArrowUpRight, HelpCircle, Activity, ClipboardList, PenTool } from "lucide-react";
 import dbConnect from "@/lib/dbConnect";
-import { Blog, LawyerInterview, Contact, DraftPayment } from "@/lib/models";
+import { Blog, LawyerInterview, Contact, DraftPayment, CustomNews } from "@/lib/models";
 
 export const dynamic = "force-dynamic";
 
@@ -10,16 +10,18 @@ export default async function AuthorityDashboard() {
   let interviewsCount = 0;
   let contactsCount = 0;
   let draftPaymentsCount = 0;
+  let newsArticlesCount = 0;
 
   try {
     await dbConnect();
 
     // Fetch counts from database
-    [blogsCount, interviewsCount, contactsCount, draftPaymentsCount] = await Promise.all([
+    [blogsCount, interviewsCount, contactsCount, draftPaymentsCount, newsArticlesCount] = await Promise.all([
       Blog.countDocuments(),
       LawyerInterview.countDocuments(),
       Contact.countDocuments(),
-      DraftPayment.countDocuments()
+      DraftPayment.countDocuments(),
+      CustomNews.countDocuments({ slug: { $nin: ["", null] } })
     ]);
   } catch (error) {
     if (process.env.MONGODB_URI || process.env.NODE_ENV === "production") {
@@ -40,6 +42,16 @@ export default async function AuthorityDashboard() {
       color: "bg-blue-50/50 hover:bg-blue-50 border-blue-100",
       iconBg: "bg-blue-50 border-blue-100 text-blue-600",
       accentText: "text-blue-600",
+    },
+    {
+      name: "Manual News Articles",
+      value: newsArticlesCount.toString(),
+      description: "Write manual articles with AI visuals",
+      href: "/authority/articles",
+      icon: PenTool,
+      color: "bg-amber-50/50 hover:bg-amber-50 border-amber-100",
+      iconBg: "bg-amber-50 border-amber-100 text-[#B8860B]",
+      accentText: "text-[#B8860B]",
     },
     {
       name: "Lawyer Interviews",

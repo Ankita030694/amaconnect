@@ -24,9 +24,30 @@ let cachedCustomNews: any[] | null = null;
 let lastCustomNewsFetchTime = 0;
 const CUSTOM_NEWS_CACHE_DURATION = 45 * 1000; // 45 seconds for DB custom news
 
-export function invalidateCustomNewsCache() {
+const articleDetailCache = new Map<string, { data: any; timestamp: number }>();
+const ARTICLE_DETAIL_CACHE_TTL = 2 * 60 * 1000; // 2 minutes
+
+export function getCachedArticleDetail(slugKey: string): any | null {
+  const entry = articleDetailCache.get(slugKey);
+  if (entry && Date.now() - entry.timestamp < ARTICLE_DETAIL_CACHE_TTL) {
+    return entry.data;
+  }
+  return null;
+}
+
+export function setCachedArticleDetail(slugKey: string, data: any) {
+  articleDetailCache.set(slugKey, { data, timestamp: Date.now() });
+}
+
+export function invalidateCustomNewsCache(slug?: string) {
   cachedCustomNews = null;
   lastCustomNewsFetchTime = 0;
+  if (slug) {
+    articleDetailCache.delete(slug);
+    articleDetailCache.delete(slug.toLowerCase());
+  } else {
+    articleDetailCache.clear();
+  }
 }
 
 export const DEFAULT_LEGAL_IMAGE =

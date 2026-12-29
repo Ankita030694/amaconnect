@@ -311,10 +311,10 @@ async function resolveDirectImageAsset(params: {
         customVisualPrompt?: string;
       }): string {
         const topicContext = [
+          params.customVisualPrompt && `Primary visual direction: ${params.customVisualPrompt}`,
           params.title && `News topic: "${params.title}"`,
           params.description && `Context: "${params.description.slice(0, 260)}"`,
           params.category && `Domain: ${params.category}`,
-          params.customVisualPrompt && `Visual direction: ${params.customVisualPrompt}`,
         ]
           .filter(Boolean)
           .join(". ");
@@ -418,14 +418,25 @@ async function resolveDirectImageAsset(params: {
         title: string;
         description: string;
         category: string;
+        explicitBadge?: string;
+        skipAiBadge?: boolean;
         apiKey?: string;
       }): Promise<string> {
+        const cleanedExplicit = (params.explicitBadge || "")
+          .replace(/["'`\n\r.]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toUpperCase();
+        if (cleanedExplicit.length >= 2) {
+          return cleanedExplicit.slice(0, 24);
+        }
+
         const inferred = inferNewsBadgeFromContent(
           params.title,
           params.description,
           params.category
         );
-        if (inferred.isSpecificMatch) {
+        if (inferred.isSpecificMatch || params.skipAiBadge) {
           return inferred.label;
         }
 
@@ -494,6 +505,13 @@ async function resolveDirectImageAsset(params: {
               : "Legal Updates";
           const customVisualPrompt =
             typeof body.customVisualPrompt === "string" ? body.customVisualPrompt.trim() : "";
+          const imageMode = body.imageMode === "standalone" ? "standalone" : "poster";
+          const explicitBadge = typeof body.badgeLabel === "string" ? body.badgeLabel.trim() : "";
+          const skipAiBadge = Boolean(body.skipAiBadge);
+          const layoutVariant =
+            body.layoutVariant === "article_split" ? "article_split" : "auto";
+          const authorName =
+            typeof body.authorName === "string" ? body.authorName.trim() : "";
 
           const baseImage = typeof body.baseImage === "string" ? body.baseImage.trim() : "";
           const isCollaboration = Boolean(body.isCollaboration);
@@ -503,6 +521,49 @@ async function resolveDirectImageAsset(params: {
             typeof body.collaboratorLogo === "string" ? body.collaboratorLogo.trim() : "";
           const sourceUrl =
             typeof body.sourceUrl === "string" ? body.sourceUrl.trim() : "";
+
+          if (imageMode === "standalone") {
+            if (!customVisualPrompt && !title) {
+              return NextResponse.json(
+                { error: "Please enter an image prompt or article Headline before generating an AI image." },
+                { status: 400 }
+              );
+            }
+
+            const standalonePrompt = buildTopicIllustrationPrompt({
+              title,
+              description,
+              category,
+              customVisualPrompt,
+            });
+            const standaloneResult = await generateTopicIllustration(standalonePrompt, apiKey);
+
+            if (!standaloneResult.asset) {
+              return NextResponse.json(
+                { error: "Failed to generate standalone AI image. Please refine your prompt and try again." },
+                { status: 502 }
+              );
+            }
+
+            await dbConnect();
+            const ext = standaloneResult.asset.mimeType === "image/jpeg" ? "jpg" : "png";
+            const savedStandalone = await new ImageFile({
+              filename: `article-ai-${Date.now()}.${ext}`,
+              contentType: standaloneResult.asset.mimeType,
+              data: standaloneResult.asset.buffer,
+              created: new Date(),
+            }).save();
+
+            return NextResponse.json({
+              success: true,
+              imageUrl: `/api/images/${savedStandalone._id}`,
+              width: standaloneResult.asset.width,
+              height: standaloneResult.asset.height,
+              layoutMode: "standalone",
+              isFallback: standaloneResult.isFallback,
+              warning: standaloneResult.warning,
+            });
+          }
 
           if (!title) {
             return NextResponse.json(
@@ -547,6 +608,8 @@ async function resolveDirectImageAsset(params: {
               title,
               description,
               category,
+              explicitBadge,
+              skipAiBadge,
               apiKey,
             }),
           ]);
@@ -585,6 +648,8 @@ async function resolveDirectImageAsset(params: {
             subtitle: description,
             category,
             badgeLabel,
+            layoutVariant,
+            authorName,
             baseImageBuffer: baseImageAsset?.buffer ?? null,
             baseImageMimeType: baseImageAsset?.mimeType,
             baseImageWidth: baseImageAsset?.width,

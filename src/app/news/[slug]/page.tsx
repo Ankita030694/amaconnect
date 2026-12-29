@@ -8,15 +8,15 @@ import Footer from "@/components/Footer";
 import AppDownloadCTA from "@/components/AppDownloadCTA";
 import { sanitizeHtml, slugify } from "@/lib/sanitizeHtml";
 import { injectCompanyWebsiteLinks } from "@/lib/companyLinks";
+import {
+  getCachedArticleDetail,
+  setCachedArticleDetail,
+} from "@/lib/newsService";
 import NewsDetail from "./newsdetail";
 
 export const dynamic = "force-dynamic";
 
 const BASE_URL = "https://www.amaconnect.in";
-
-// In-memory cache ONLY for valid found articles (never caches null/404)
-const articleMemoryCache = new Map<string, { data: any; timestamp: number }>();
-const ARTICLE_CACHE_TTL = 2 * 60 * 1000; // 2 minutes
 
 const decodeEntities = (str: string): string => {
   if (!str) return "";
@@ -35,9 +35,9 @@ const getNewsBySlug = cache(async (rawSlug: string) => {
   const cleanSlug = decodeURIComponent(rawSlug || "").trim();
   if (!cleanSlug) return null;
 
-  const cachedEntry = articleMemoryCache.get(cleanSlug);
-  if (cachedEntry && Date.now() - cachedEntry.timestamp < ARTICLE_CACHE_TTL) {
-    return cachedEntry.data;
+  const cachedEntry = getCachedArticleDetail(cleanSlug);
+  if (cachedEntry) {
+    return cachedEntry;
   }
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -80,7 +80,7 @@ const getNewsBySlug = cache(async (rawSlug: string) => {
           description: decodeEntities(data.description || ""),
           content: injectCompanyWebsiteLinks(sanitizeHtml(data.content || `<p>${data.description || ""}</p>`)),
         };
-        articleMemoryCache.set(cleanSlug, { data: formatted, timestamp: Date.now() });
+        setCachedArticleDetail(cleanSlug, formatted);
         return formatted;
       }
 

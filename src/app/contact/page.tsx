@@ -152,6 +152,18 @@ export default function ContactPage() {
 
                   <div className="flex items-start gap-4">
                     <div className="w-10 h-10 rounded-xl bg-[#C9A227]/10 flex items-center justify-center text-[#C9A227] shrink-0 mt-0.5">
+                      <Mail className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#9C958C]">for publication on AMA Connect</h3>
+                      <a href="mailto:proposals@amalegalsolutions.com" className="text-sm font-semibold text-[#1E1E1E] hover:text-[#C9A227] transition-colors mt-0.5 block">
+                        proposals@amalegalsolutions.com
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-4">
+                    <div className="w-10 h-10 rounded-xl bg-[#C9A227]/10 flex items-center justify-center text-[#C9A227] shrink-0 mt-0.5">
                       <Clock className="w-5 h-5" />
                     </div>
                     <div>

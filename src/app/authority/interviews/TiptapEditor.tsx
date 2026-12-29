@@ -24,6 +24,10 @@ interface TiptapEditorProps {
   content: string;
   onChange: (content: string) => void;
   className?: string;
+  placeholder?: string;
+  enableAiImage?: boolean;
+  aiImageContextTitle?: string;
+  aiImageContextCategory?: string;
 }
 
 // Add image compression helper function
@@ -93,7 +97,15 @@ const compressImage = (file: File): Promise<File> => {
 };
 
 // MenuBar component
-const MenuBar = ({ editor }: { editor: any }) => {
+const MenuBar = ({
+  editor,
+  enableAiImage = false,
+  onOpenAiImageModal,
+}: {
+  editor: any;
+  enableAiImage?: boolean;
+  onOpenAiImageModal?: () => void;
+}) => {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -405,6 +417,16 @@ const MenuBar = ({ editor }: { editor: any }) => {
         >
           {uploading ? '...' : '🖼️'}
         </button>
+        {enableAiImage && onOpenAiImageModal && (
+          <button
+            type="button"
+            onClick={onOpenAiImageModal}
+            className="p-1 px-2.5 rounded bg-amber-50 hover:bg-amber-100 border border-[#D4AF37]/40 text-[#B8860B] font-bold transition-colors cursor-pointer"
+            title="Generate AI Image & Insert in Article"
+          >
+            ✨ AI Image
+          </button>
+        )}
       </div>
 
       <span className="border-r border-slate-200 mx-1"></span>
@@ -473,8 +495,21 @@ const MenuBar = ({ editor }: { editor: any }) => {
   );
 };
 
-const TiptapEditor: React.FC<TiptapEditorProps> = ({ content, onChange, className = '' }) => {
+const TiptapEditor: React.FC<TiptapEditorProps> = ({
+  content,
+  onChange,
+  className = '',
+  placeholder,
+  enableAiImage = false,
+  aiImageContextTitle = '',
+  aiImageContextCategory = 'Legal Updates',
+}) => {
   const [isMounted, setIsMounted] = useState(false);
+  const [showAiImageModal, setShowAiImageModal] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiAltText, setAiAltText] = useState('');
+  const [isGeneratingAiImage, setIsGeneratingAiImage] = useState(false);
+  const [aiImageError, setAiImageError] = useState('');
   
   // Define the editor
   const editor = useEditor({
@@ -520,7 +555,10 @@ const TiptapEditor: React.FC<TiptapEditorProps> = ({ content, onChange, classNam
         lowlight,
       }),
     ],
-    content: content || '<p>Write a premium legal breakdown or interview transcript...</p>',
+    content:
+      placeholder !== undefined
+        ? content || placeholder
+        : content || '<p>Write a premium legal breakdown or interview transcript...</p>',
     onUpdate: ({ editor }) => {
       onChange(editor.getHTML());
     },
@@ -543,6 +581,60 @@ const TiptapEditor: React.FC<TiptapEditorProps> = ({ content, onChange, classNam
       editor.commands.setContent(content);
     }
   }, [content, editor]);
+
+  const handleOpenAiImageModal = () => {
+    setAiImageError('');
+    if (!aiPrompt.trim() && aiImageContextTitle.trim()) {
+      setAiPrompt(`Editorial illustration depicting: ${aiImageContextTitle.trim()}`);
+      setAiAltText(aiImageContextTitle.trim());
+    }
+    setShowAiImageModal(true);
+  };
+
+  const handleGenerateInlineAiImage = async () => {
+    if (!aiPrompt.trim() && !aiImageContextTitle.trim()) {
+      setAiImageError('Please describe the image you want to generate.');
+      return;
+    }
+
+    try {
+      setIsGeneratingAiImage(true);
+      setAiImageError('');
+
+      const res = await fetch('/api/custom-news/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageMode: 'standalone',
+          title: aiImageContextTitle.trim() || aiPrompt.trim().slice(0, 100),
+          category: aiImageContextCategory || 'Legal Updates',
+          customVisualPrompt: aiPrompt.trim(),
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'Failed to generate AI image.');
+      }
+
+      editor
+        ?.chain()
+        .focus()
+        .setImage({
+          src: data.imageUrl,
+          alt: aiAltText.trim() || aiPrompt.trim().slice(0, 120) || 'Article illustration',
+        })
+        .run();
+
+      setShowAiImageModal(false);
+      setAiPrompt('');
+      setAiAltText('');
+    } catch (err: any) {
+      setAiImageError(err?.message || 'Failed to generate AI image.');
+    } finally {
+      setIsGeneratingAiImage(false);
+    }
+  };
 
   // Custom styles for headings and editor elements - premium light theme
   const editorStyles = `
@@ -589,9 +681,99 @@ const TiptapEditor: React.FC<TiptapEditorProps> = ({ content, onChange, classNam
       <style jsx global>{editorStyles}</style>
       {isMounted && editor && (
         <div className="flex flex-col bg-white">
-          <MenuBar editor={editor} />
+          <MenuBar
+            editor={editor}
+            enableAiImage={enableAiImage}
+            onOpenAiImageModal={handleOpenAiImageModal}
+          />
           <div className="bg-white">
             <EditorContent editor={editor} />
+          </div>
+        </div>
+      )}
+
+      {showAiImageModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  ✨ Generate &amp; Insert AI Article Image
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Creates a custom AI illustration and embeds it at your cursor inside the article.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isGeneratingAiImage && setShowAiImageModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm font-bold px-2 py-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                  Visual Prompt <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  rows={3}
+                  disabled={isGeneratingAiImage}
+                  placeholder="Describe the scene or legal concept to illustrate..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white text-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                  Image Alt Text (SEO)
+                </label>
+                <input
+                  type="text"
+                  value={aiAltText}
+                  onChange={(e) => setAiAltText(e.target.value)}
+                  disabled={isGeneratingAiImage}
+                  placeholder="Short descriptive alt text for accessibility & SEO"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:border-[#B8860B] focus:bg-white text-slate-800"
+                />
+              </div>
+
+              {aiImageError && (
+                <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {aiImageError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowAiImageModal(false)}
+                disabled={isGeneratingAiImage}
+                className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateInlineAiImage}
+                disabled={isGeneratingAiImage || (!aiPrompt.trim() && !aiImageContextTitle.trim())}
+                className="px-5 py-2 bg-[#B8860B] hover:bg-[#9E7307] text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {isGeneratingAiImage ? (
+                  <>
+                    <span className="animate-spin">💫</span>
+                    <span>Generating Image...</span>
+                  </>
+                ) : (
+                  <span>✨ Generate &amp; Insert</span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
