@@ -18,9 +18,13 @@ export type PosterLayoutMode =
   | "photo_vertical_standard"
   | "editorial_collab"
   | "editorial_visual"
-  | "article_split";
+  | "article_split"
+  | "article_spotlight_1"
+  | "article_spotlight_2"
+  | "article_spotlight_3"
+  | "article_spotlight_group";
 
-export type PosterLayoutVariant = "auto" | "article_split";
+export type PosterLayoutVariant = "auto" | "article_split" | "article_spotlight";
 
 export interface ComposeNewsPosterOptions {
   headline: string;
@@ -28,10 +32,14 @@ export interface ComposeNewsPosterOptions {
   category?: string;
   /** Optional explicit news-specific badge override (derived from topic/AI) */
   badgeLabel?: string;
-  /** Layout variant: "auto" (default smart news routing) or "article_split" (uniform left-text + right-photo for all aspect ratios) */
+  /** Layout variant: "auto" (news), "article_split", or "article_spotlight" (clean 1/2/3+ person photo + collab logo + names above AMA Connect strip) */
   layoutVariant?: PosterLayoutVariant;
-  /** Person / Author name displayed alongside the title on the left in article_split mode */
+  /** Person / Author name displayed in article_split mode */
   authorName?: string;
+  /** Number of people in the single uploaded photo (1, 2, 3, 4, ...) for article_spotlight */
+  personCount?: number;
+  /** Left-to-right person names rendered directly below the photo(s) for article_spotlight */
+  personNames?: string[];
   // Mode 1: Admin-uploaded/provided base photo (landscape team banner OR portrait/square photo)
   baseImageBuffer?: Buffer | null;
   baseImageMimeType?: string;
@@ -409,6 +417,7 @@ type FontSpec = {
 };
 
 let cachedSerifFonts: FontSpec[] | null = null;
+let cachedSansFonts: FontSpec[] | null = null;
 
 async function fetchGoogleFontFamilyTtf(
   familyQuery: string,
@@ -504,6 +513,26 @@ async function loadPosterFonts(): Promise<FontSpec[] | undefined> {
     // Gracefully fall back to next/og's built-in font
   }
   return undefined;
+}
+
+async function loadSansFonts(): Promise<FontSpec[]> {
+  if (cachedSansFonts && cachedSansFonts.length > 0) {
+    return cachedSansFonts;
+  }
+  try {
+    const jakarta = await fetchGoogleFontFamilyTtf(
+      "Plus+Jakarta+Sans",
+      "Plus Jakarta Sans",
+      [600, 700]
+    );
+    if (jakarta.length > 0) {
+      cachedSansFonts = jakarta;
+      return jakarta;
+    }
+  } catch {
+    // Fall back to next/og built-in sans-serif
+  }
+  return [];
 }
 
 /**
@@ -669,6 +698,20 @@ export async function composeNewsPoster(
   const collabName = cleanText(options.collaboratorName || "");
   const authorName = cleanText(options.authorName || "");
   const isArticleSplit = options.layoutVariant === "article_split";
+  const isArticleSpotlight = options.layoutVariant === "article_spotlight";
+  const cleanedNamesInput = Array.isArray(options.personNames)
+    ? options.personNames.map((n) => trimAtWordBoundary(cleanText(String(n || "")), 36))
+    : [];
+  const nonEmptyNamesCount = cleanedNamesInput.filter(Boolean).length;
+  const spotlightCount = Math.max(
+    1,
+    Math.round(Number(options.personCount) || 0),
+    nonEmptyNamesCount
+  );
+  const spotlightNames = Array.from({ length: spotlightCount }, (_, idx) => {
+    const raw = cleanedNamesInput[idx] || (idx === 0 ? trimAtWordBoundary(authorName, 36) : "");
+    return raw;
+  });
 
   const basePhotoInfo = bufferToSupportedDataUri(
     options.baseImageBuffer,
@@ -698,11 +741,24 @@ export async function composeNewsPoster(
     options.illustrationMimeType
   );
 
-  const fonts = await loadPosterFonts();
+  const [fonts, sansFonts] = await Promise.all([
+    loadPosterFonts(),
+    isArticleSpotlight ? loadSansFonts() : Promise.resolve([] as FontSpec[]),
+  ]);
   const serifFontFamily = fonts ? '"Tinos", "Noto Serif", serif' : "serif";
+  const sansFontFamily =
+    sansFonts.length > 0 ? '"Plus Jakarta Sans", sans-serif' : "sans-serif";
+  const combinedFonts =
+    fonts || sansFonts.length > 0 ? [...(fonts || []), ...sansFonts] : undefined;
   const h = React.createElement;
 
   const resolveMode = (useBasePhoto: boolean): PosterLayoutMode => {
+    if (isArticleSpotlight) {
+      if (spotlightCount === 1) return "article_spotlight_1";
+      if (spotlightCount === 2) return "article_spotlight_2";
+      if (spotlightCount === 3) return "article_spotlight_3";
+      return "article_spotlight_group";
+    }
     if (isArticleSplit) {
       return "article_split";
     }
@@ -798,20 +854,25 @@ export async function composeNewsPoster(
 
   /**
    * Borderless, enlarged collaborator logo mark sized per slot:
-   * "header" (Mode 1A), "split" (Mode 1B), or "editorial" (Mode 2).
+   * "header" (Mode 1A), "split" (Mode 1B), "editorial" (Mode 2),
+   * "spotlight_side" (1-person right half), or "spotlight_top" (2/3-person top center).
    */
   const renderSeamlessPartnerMark = (
     usePartnerImage: boolean,
-    slot: "header" | "split" | "editorial"
+    slot: "header" | "split" | "editorial" | "spotlight_side" | "spotlight_top"
   ) => {
     if (!isCollab) return null;
 
     const dims =
-      slot === "editorial"
-        ? { wideW: 280, wideH: 92, iconDim: 68, nameSize: 26, badgeIcon: 52, badgeFont: 23, maxW: 480 }
-        : slot === "split"
-          ? { wideW: 236, wideH: 76, iconDim: 56, nameSize: 22, badgeIcon: 44, badgeFont: 20, maxW: 420 }
-          : { wideW: 184, wideH: 54, iconDim: 44, nameSize: 16, badgeIcon: 34, badgeFont: 15, maxW: 205 };
+      slot === "spotlight_side"
+        ? { wideW: 450, wideH: 190, iconDim: 112, nameSize: 38, badgeIcon: 88, badgeFont: 34, maxW: 520 }
+        : slot === "spotlight_top"
+          ? { wideW: 460, wideH: 124, iconDim: 82, nameSize: 34, badgeIcon: 68, badgeFont: 28, maxW: 620 }
+          : slot === "editorial"
+            ? { wideW: 280, wideH: 92, iconDim: 68, nameSize: 26, badgeIcon: 52, badgeFont: 23, maxW: 480 }
+            : slot === "split"
+              ? { wideW: 236, wideH: 76, iconDim: 56, nameSize: 22, badgeIcon: 44, badgeFont: 20, maxW: 420 }
+              : { wideW: 184, wideH: 54, iconDim: 44, nameSize: 16, badgeIcon: 34, badgeFont: 15, maxW: 205 };
 
     if (usePartnerImage && partnerInfo) {
       const ratio = partnerInfo.width / Math.max(1, partnerInfo.height);
@@ -1794,12 +1855,333 @@ export async function composeNewsPoster(
     );
   };
 
+  /**
+   * Article Spotlight Layout (zero article title/body text; keeps caption badge, top-right AMA Connect logo,
+   * large collaborator logo, single photo containing 1..N people, clean sans-serif names directly below each
+   * person above the standard AMA CONNECT bottom bar).
+   */
+  const buildArticleSpotlightElement = (
+    useBasePhoto: boolean,
+    usePartnerImage: boolean,
+    useAiIllustration: boolean
+  ) => {
+    const amaSize = computeFittedDimensions(450, 141, 148, 46);
+    const activeMedia =
+      useBasePhoto && basePhotoInfo
+        ? basePhotoInfo
+        : useAiIllustration && illustrationInfo
+          ? illustrationInfo
+          : { dataUri: FALLBACK_ILLUSTRATION_DATA_URI, width: 400, height: 400 };
+
+    // 1 PERSON: Photo left + bold sans-serif name directly under photo, Big Collaboration Logo centered right,
+    // Caption badge top-left, AMA Connect logo top-right, standard AMA CONNECT strip at bottom.
+    if (spotlightCount === 1) {
+      const hasSingleName = Boolean(spotlightNames[0]);
+      const fittedLeftPhoto = computeFittedDimensions(
+        activeMedia.width,
+        activeMedia.height,
+        520,
+        hasSingleName ? 476 : 520
+      );
+
+      return h(
+        "div",
+        {
+          style: {
+            width: POSTER_WIDTH,
+            height: POSTER_HEIGHT,
+            display: "flex",
+            flexDirection: "column",
+            backgroundColor: "#FFFFFF",
+            fontFamily: sansFontFamily,
+            overflow: "hidden",
+          },
+        },
+        h(
+          "div",
+          {
+            style: {
+              width: "100%",
+              flex: 1,
+              display: "flex",
+              flexDirection: "row",
+              justifyContent: "space-between",
+              padding: "24px 44px 0 36px",
+              gap: 28,
+            },
+          },
+          // LEFT: Top-left caption badge + Single Person Photo + Sans-serif Name directly below photo
+          h(
+            "div",
+            {
+              style: {
+                width: 540,
+                height: "100%",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                alignItems: "center",
+              },
+            },
+            h(
+              "div",
+              {
+                style: {
+                  width: "100%",
+                  display: "flex",
+                  justifyContent: "flex-start",
+                },
+              },
+              renderTopicBadge()
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  width: "100%",
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                  paddingTop: 8,
+                },
+              },
+              h("img", {
+                src: activeMedia.dataUri,
+                width: fittedLeftPhoto.width,
+                height: fittedLeftPhoto.height,
+                style: { objectFit: "contain" },
+              }),
+              hasSingleName
+                ? h(
+                    "div",
+                    {
+                      style: {
+                        width: Math.max(fittedLeftPhoto.width, 280),
+                        padding: "8px 8px 10px 8px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: 22,
+                        fontWeight: 700,
+                        letterSpacing: "-0.2px",
+                        color: "#1E1711",
+                        textAlign: "center",
+                        fontFamily: sansFontFamily,
+                      },
+                    },
+                    spotlightNames[0]
+                  )
+                : null
+            )
+          ),
+          // RIGHT: AMA Connect Logo top-right + Big Collaboration Logo centered
+          h(
+            "div",
+            {
+              style: {
+                flex: 1,
+                height: "100%",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-end",
+                justifyContent: "space-between",
+                paddingBottom: 28,
+              },
+            },
+            h("img", {
+              src: AMA_LOGO_DATA_URI,
+              width: amaSize.width,
+              height: amaSize.height,
+              style: { objectFit: "contain", flexShrink: 0 },
+            }),
+            h(
+              "div",
+              {
+                style: {
+                  width: "100%",
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                },
+              },
+              isCollab ? renderSeamlessPartnerMark(usePartnerImage, "spotlight_side") : null
+            )
+          )
+        ),
+        renderBottomBar()
+      );
+    }
+
+    // 2+ PERSONS (2, 3, 4, 5+): Top bar (Badge left | Big Collab Logo center | AMA Connect top-right)
+    // + Group Photo + Sans-serif Names matched strictly to photo width directly below each person
+    // + standard AMA CONNECT strip at the very bottom.
+    const hasAnyGroupName = spotlightNames.some(Boolean);
+    const fittedGroupPhoto = computeFittedDimensions(
+      activeMedia.width,
+      activeMedia.height,
+      1140,
+      hasAnyGroupName ? 434 : 476
+    );
+    const groupNameFontSize =
+      spotlightCount <= 2
+        ? 20
+        : spotlightCount === 3
+          ? 18
+          : spotlightCount === 4
+            ? 15
+            : 13;
+
+    return h(
+      "div",
+      {
+        style: {
+          width: POSTER_WIDTH,
+          height: POSTER_HEIGHT,
+          display: "flex",
+          flexDirection: "column",
+          backgroundColor: "#FFFFFF",
+          fontFamily: sansFontFamily,
+          overflow: "hidden",
+        },
+      },
+      h(
+        "div",
+        {
+          style: {
+            width: "100%",
+            padding: "20px 40px 4px 36px",
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 20,
+            flexShrink: 0,
+            minHeight: 124,
+          },
+        },
+        h(
+          "div",
+          {
+            style: {
+              width: 220,
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "flex-start",
+              flexShrink: 0,
+            },
+          },
+          renderTopicBadge()
+        ),
+        h(
+          "div",
+          {
+            style: {
+              flex: 1,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              paddingTop: 2,
+            },
+          },
+          isCollab ? renderSeamlessPartnerMark(usePartnerImage, "spotlight_top") : null
+        ),
+        h(
+          "div",
+          {
+            style: {
+              width: 220,
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "flex-end",
+              flexShrink: 0,
+            },
+          },
+          h("img", {
+            src: AMA_LOGO_DATA_URI,
+            width: amaSize.width,
+            height: amaSize.height,
+            style: { objectFit: "contain", flexShrink: 0 },
+          })
+        )
+      ),
+      h(
+        "div",
+        {
+          style: {
+            width: "100%",
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            padding: "0 24px",
+          },
+        },
+        h("img", {
+          src: activeMedia.dataUri,
+          width: fittedGroupPhoto.width,
+          height: fittedGroupPhoto.height,
+          style: { objectFit: "contain" },
+        }),
+        hasAnyGroupName
+          ? h(
+              "div",
+              {
+                style: {
+                  width: Math.max(fittedGroupPhoto.width, 460),
+                  padding: "8px 0 10px 0",
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                },
+              },
+              spotlightNames.map((pName, idx) =>
+                h(
+                  "div",
+                  {
+                    key: `sp-name-${idx}`,
+                    style: {
+                      flex: 1,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: groupNameFontSize,
+                      fontWeight: 700,
+                      letterSpacing: "-0.2px",
+                      color: "#1E1711",
+                      textAlign: "center",
+                      fontFamily: sansFontFamily,
+                    },
+                  },
+                  pName || ""
+                )
+              )
+            )
+          : null
+      ),
+      renderBottomBar()
+    );
+  };
+
   const buildPosterElement = (
     useBasePhoto: boolean,
     usePartnerImage: boolean,
     useAiIllustration: boolean
   ) => {
     const mode = resolveMode(useBasePhoto);
+    if (
+      mode === "article_spotlight_1" ||
+      mode === "article_spotlight_2" ||
+      mode === "article_spotlight_3" ||
+      mode === "article_spotlight_group"
+    ) {
+      return buildArticleSpotlightElement(useBasePhoto, usePartnerImage, useAiIllustration);
+    }
     if (mode === "article_split") {
       return buildArticleSplitElement(useBasePhoto, usePartnerImage, useAiIllustration);
     }
@@ -1827,7 +2209,7 @@ export async function composeNewsPoster(
       {
         width: POSTER_WIDTH,
         height: POSTER_HEIGHT,
-        ...(useCustomFonts && fonts ? { fonts } : {}),
+        ...(useCustomFonts && combinedFonts ? { fonts: combinedFonts } : {}),
       }
     );
     return {

@@ -509,9 +509,21 @@ async function resolveDirectImageAsset(params: {
           const explicitBadge = typeof body.badgeLabel === "string" ? body.badgeLabel.trim() : "";
           const skipAiBadge = Boolean(body.skipAiBadge);
           const layoutVariant =
-            body.layoutVariant === "article_split" ? "article_split" : "auto";
+            body.layoutVariant === "article_spotlight"
+              ? "article_spotlight"
+              : body.layoutVariant === "article_split"
+                ? "article_split"
+                : "auto";
           const authorName =
             typeof body.authorName === "string" ? body.authorName.trim() : "";
+          const rawPersonCount = Number(body.personCount);
+          const personNames: string[] = Array.isArray(body.personNames)
+            ? body.personNames.map((n: unknown) => String(n || "").trim())
+            : [];
+          const personCount = Math.max(
+            1,
+            Math.round(rawPersonCount || personNames.filter(Boolean).length || 1)
+          );
 
           const baseImage = typeof body.baseImage === "string" ? body.baseImage.trim() : "";
           const isCollaboration = Boolean(body.isCollaboration);
@@ -565,9 +577,22 @@ async function resolveDirectImageAsset(params: {
             });
           }
 
-          if (!title) {
+          if (!title && layoutVariant !== "article_spotlight") {
             return NextResponse.json(
               { error: "Please enter or generate the news Headline (Title) before generating the news image." },
+              { status: 400 }
+            );
+          }
+
+          if (
+            layoutVariant === "article_spotlight" &&
+            !baseImage &&
+            !title &&
+            !customVisualPrompt &&
+            personNames.every((n) => !n)
+          ) {
+            return NextResponse.json(
+              { error: "Please upload a person photo or enter person details before generating the article image." },
               { status: 400 }
             );
           }
@@ -644,12 +669,14 @@ async function resolveDirectImageAsset(params: {
 
           // Step 3: Deterministically composite the 1200x675 poster via next/og
           const poster = await composeNewsPoster({
-            headline: title,
+            headline: title || personNames.filter(Boolean).join(" & ") || "AMA Connect",
             subtitle: description,
             category,
             badgeLabel,
             layoutVariant,
             authorName,
+            personCount,
+            personNames,
             baseImageBuffer: baseImageAsset?.buffer ?? null,
             baseImageMimeType: baseImageAsset?.mimeType,
             baseImageWidth: baseImageAsset?.width,

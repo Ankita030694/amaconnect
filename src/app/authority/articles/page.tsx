@@ -122,9 +122,11 @@ export default function ManualArticlesDashboard() {
   const [aiImageStyle, setAiImageStyle] = useState<"poster" | "standalone">("poster");
   const [customVisualPrompt, setCustomVisualPrompt] = useState("");
   const [posterCaption, setPosterCaption] = useState<"VIEW POINT" | "ARTICLE">("ARTICLE");
-  const [posterPersonName, setPosterPersonName] = useState("");
+  const [personNames, setPersonNames] = useState<string[]>([""]);
   const [baseImage, setBaseImage] = useState("");
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+
+  const personCount = Math.max(1, personNames.length);
 
   // Manual Reference Links (appended cleanly on save if not already in body)
   const [referenceLinks, setReferenceLinks] = useState<ReferenceLink[]>([]);
@@ -181,7 +183,7 @@ export default function ManualArticlesDashboard() {
           baseImage,
           customVisualPrompt,
           posterCaption,
-          posterPersonName,
+          personNames,
         })
       );
     }, 1000);
@@ -193,7 +195,7 @@ export default function ManualArticlesDashboard() {
     baseImage,
     customVisualPrompt,
     posterCaption,
-    posterPersonName,
+    personNames,
     showForm,
     formMode,
   ]);
@@ -271,8 +273,16 @@ export default function ManualArticlesDashboard() {
   };
 
   const handleGenerateAIImage = async () => {
-    if (aiImageStyle === "poster" && !article.title.trim()) {
-      alert("Please enter the article Headline (Title) first so the AI news poster includes it.");
+    const activeNames = personNames.map((n) => n.trim());
+
+    if (
+      aiImageStyle === "poster" &&
+      !baseImage.trim() &&
+      !article.title.trim() &&
+      !customVisualPrompt.trim() &&
+      activeNames.every((n) => !n)
+    ) {
+      alert("Please upload a photo or enter person name(s) before generating the article image.");
       return;
     }
 
@@ -281,17 +291,9 @@ export default function ManualArticlesDashboard() {
       return;
     }
 
-    if (
-      aiImageStyle === "poster" &&
-      article.isCollaboration &&
-      !article.collaboratorName?.trim() &&
-      !article.collaboratorLogo?.trim()
-    ) {
-      alert(
-        "Please upload/paste a Collaborator Logo or enter the Publisher Name when Collaboration mode is enabled."
-      );
-      return;
-    }
+    const hasCollab = Boolean(
+      (article.collaboratorName || "").trim() || (article.collaboratorLogo || "").trim()
+    );
 
     const primaryCategory =
       article.categories?.find((c) => c && c !== "All") || "Legal Updates";
@@ -309,17 +311,19 @@ export default function ManualArticlesDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           imageMode: aiImageStyle,
-          layoutVariant: "article_split",
+          layoutVariant: "article_spotlight",
           title: article.title.trim(),
           description: article.description.trim(),
           articleText: articlePlainSnippet,
           category: primaryCategory,
           customVisualPrompt: customVisualPrompt.trim(),
           badgeLabel: posterCaption,
-          authorName: posterPersonName.trim() || article.author.trim(),
+          personCount,
+          personNames: activeNames,
+          authorName: activeNames[0] || article.author.trim(),
           skipAiBadge: true,
           baseImage: baseImage.trim(),
-          isCollaboration: Boolean(article.isCollaboration),
+          isCollaboration: hasCollab,
           collaboratorName: (article.collaboratorName || "").trim(),
           collaboratorLogo: (article.collaboratorLogo || "").trim(),
           sourceUrl: referenceLinks[0]?.url?.trim() || "",
@@ -333,12 +337,12 @@ export default function ManualArticlesDashboard() {
 
       setArticle((prev) => ({ ...prev, urlToImage: data.imageUrl }));
       if (data.warning) {
-        alert(`AI image generated: ${data.warning}`);
+        alert(`Article image generated: ${data.warning}`);
       } else {
         alert(
           aiImageStyle === "standalone"
             ? "Standalone AI article image generated and attached!"
-            : "AMA Connect AI news poster generated and attached!"
+            : "AMA Connect Article visual generated and attached!"
         );
       }
     } catch (err: any) {
@@ -396,7 +400,7 @@ export default function ManualArticlesDashboard() {
     setBaseImage("");
     setCustomVisualPrompt("");
     setPosterCaption("ARTICLE");
-    setPosterPersonName("");
+    setPersonNames([""]);
     setAiImageStyle("poster");
     setEditorSessionKey((k) => k + 1);
     setShowForm(true);
@@ -427,7 +431,11 @@ export default function ManualArticlesDashboard() {
     setBaseImage("");
     setCustomVisualPrompt("");
     setPosterCaption(item.captionType === "VIEW POINT" ? "VIEW POINT" : "ARTICLE");
-    setPosterPersonName(item.personName || item.author || "");
+    const splitNames = (item.personName || item.author || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setPersonNames(splitNames.length > 0 ? splitNames : [""]);
     setEditorSessionKey((k) => k + 1);
     setShowForm(true);
   };
@@ -464,8 +472,9 @@ export default function ManualArticlesDashboard() {
         setCustomVisualPrompt(parsed.customVisualPrompt);
       if (parsed.posterCaption === "VIEW POINT" || parsed.posterCaption === "ARTICLE")
         setPosterCaption(parsed.posterCaption);
-      if (typeof parsed.posterPersonName === "string")
-        setPosterPersonName(parsed.posterPersonName);
+      if (Array.isArray(parsed.personNames) && parsed.personNames.length > 0) {
+        setPersonNames(parsed.personNames.map((n: unknown) => String(n || "")));
+      }
       setEditorSessionKey((k) => k + 1);
       alert("Draft restored!");
     } catch {
@@ -495,6 +504,13 @@ export default function ManualArticlesDashboard() {
       ])
     ).filter(Boolean);
 
+    const activeNames = personNames
+      .map((n) => n.trim())
+      .filter(Boolean);
+    const hasCollab = Boolean(
+      (article.collaboratorName || "").trim() || (article.collaboratorLogo || "").trim()
+    );
+
     const payload: ManualArticle = {
       ...article,
       title: article.title.trim(),
@@ -502,18 +518,14 @@ export default function ManualArticlesDashboard() {
       slug: article.slug?.trim() || generateSlug(article.title),
       content: finalContent,
       urlToImage: article.urlToImage.trim(),
-      personName: posterPersonName.trim(),
+      personName: activeNames.join(", "),
       captionType: posterCaption,
       categories: normalizedCategories,
       isPinned: Boolean(article.isPinned),
       order: Number(article.order) || 1,
-      isCollaboration: Boolean(article.isCollaboration),
-      collaboratorName: article.isCollaboration
-        ? (article.collaboratorName || "").trim()
-        : "",
-      collaboratorLogo: article.isCollaboration
-        ? (article.collaboratorLogo || "").trim()
-        : "",
+      isCollaboration: hasCollab,
+      collaboratorName: hasCollab ? (article.collaboratorName || "").trim() : "",
+      collaboratorLogo: hasCollab ? (article.collaboratorLogo || "").trim() : "",
     };
 
     try {
@@ -943,135 +955,160 @@ export default function ManualArticlesDashboard() {
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
-                            Person / Author Name (Below Photo)
-                          </label>
-                          <input
-                            type="text"
-                            value={posterPersonName}
-                            onChange={(e) => setPosterPersonName(e.target.value)}
-                            placeholder={article.author || "e.g. Saakar Yadav"}
-                            className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800 placeholder:text-slate-400"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
-                            Single / Portrait Photo (Right Side — Same Layout for Both)
-                          </label>
-                          <input
-                            type="file"
-                            ref={baseImageInputRef}
-                            accept="image/*"
-                            onChange={(e) =>
-                              handleUploadField(
-                                e,
-                                setUploadingBaseImage,
-                                setBaseImage,
-                                true
-                              )
-                            }
-                            className="hidden"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => baseImageInputRef.current?.click()}
-                            disabled={uploadingBaseImage}
-                            className="text-[10px] font-bold text-[#B8860B] hover:underline cursor-pointer disabled:opacity-50"
-                          >
-                            {uploadingBaseImage ? "Uploading..." : "+ Upload Photo"}
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={baseImage}
-                            onChange={(e) => setBaseImage(e.target.value)}
-                            placeholder="Upload portrait or landscape photo (optional — uses AI visual if empty)"
-                            className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800 placeholder:text-slate-400"
-                          />
-                          {baseImage && (
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                              Single Photo Upload
+                            </label>
+                            <input
+                              type="file"
+                              ref={baseImageInputRef}
+                              accept="image/*"
+                              onChange={(e) =>
+                                handleUploadField(
+                                  e,
+                                  setUploadingBaseImage,
+                                  setBaseImage,
+                                  true
+                                )
+                              }
+                              className="hidden"
+                            />
                             <button
                               type="button"
-                              onClick={() => setBaseImage("")}
-                              className="p-2 text-slate-400 hover:text-red-500 cursor-pointer"
-                              title="Clear uploaded photo"
+                              onClick={() => baseImageInputRef.current?.click()}
+                              disabled={uploadingBaseImage}
+                              className="text-[10px] font-bold text-[#B8860B] hover:underline cursor-pointer disabled:opacity-50"
                             >
-                              <FontAwesomeIcon icon={faTimes} className="text-xs" />
+                              {uploadingBaseImage ? "Uploading..." : "+ Upload Photo"}
                             </button>
-                          )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={baseImage}
+                              onChange={(e) => setBaseImage(e.target.value)}
+                              placeholder="Single photo (1, 2, 3+ people)"
+                              className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800 placeholder:text-slate-400"
+                            />
+                            {baseImage && (
+                              <button
+                                type="button"
+                                onClick={() => setBaseImage("")}
+                                className="p-2 text-slate-400 hover:text-red-500 cursor-pointer"
+                                title="Clear uploaded photo"
+                              >
+                                <FontAwesomeIcon icon={faTimes} className="text-xs" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
 
-                      {/* Collaboration Option */}
-                      <div className="pt-2 border-t border-amber-200/60 space-y-2.5">
+                      {/* Dynamic Left-to-Right Person Names with + Add Person */}
+                      <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <label
-                            htmlFor="manualIsCollaboration"
-                            className="text-[11px] font-bold text-slate-800 uppercase tracking-wide cursor-pointer"
-                          >
-                            In Collaboration with Publisher
+                          <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                            Person Names ({personCount} {personCount === 1 ? "Person" : "Persons"} — Shown Below Photo)
                           </label>
-                          <input
-                            type="checkbox"
-                            id="manualIsCollaboration"
-                            name="isCollaboration"
-                            checked={Boolean(article.isCollaboration)}
-                            onChange={handleInputChange}
-                            className="w-4 h-4 text-[#B8860B] rounded border-slate-300 focus:ring-[#B8860B] cursor-pointer"
-                          />
+                          <button
+                            type="button"
+                            onClick={() => setPersonNames((prev) => [...prev, ""])}
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-[#D4AF37]/40 text-[#B8860B] text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <FontAwesomeIcon icon={faPlus} />
+                            <span>Add Person</span>
+                          </button>
                         </div>
 
-                        {article.isCollaboration && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <input
-                              type="text"
-                              name="collaboratorName"
-                              value={article.collaboratorName || ""}
-                              onChange={handleInputChange}
-                              placeholder="Publisher name (e.g. Bar & Bench)"
-                              className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800"
-                            />
-                            <div className="flex items-center gap-1.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {personNames.map((pName, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
                               <input
                                 type="text"
-                                name="collaboratorLogo"
-                                value={article.collaboratorLogo || ""}
-                                onChange={handleInputChange}
-                                placeholder="Collaborator logo URL"
-                                className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800"
+                                value={pName}
+                                onChange={(e) => {
+                                  const next = [...personNames];
+                                  next[idx] = e.target.value;
+                                  setPersonNames(next);
+                                }}
+                                placeholder={`Person ${idx + 1} Name${personCount > 1 ? " (L → R)" : ""}`}
+                                className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800 placeholder:text-slate-400"
                               />
-                              <input
-                                type="file"
-                                ref={collabLogoInputRef}
-                                accept="image/*"
-                                onChange={(e) =>
-                                  handleUploadField(
-                                    e,
-                                    setUploadingCollabLogo,
-                                    (url) =>
-                                      setArticle((prev) => ({
-                                        ...prev,
-                                        collaboratorLogo: url,
-                                      })),
-                                    true
-                                  )
-                                }
-                                className="hidden"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => collabLogoInputRef.current?.click()}
-                                disabled={uploadingCollabLogo}
-                                className="px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
-                              >
-                                {uploadingCollabLogo ? "..." : "Upload"}
-                              </button>
+                              {personNames.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPersonNames((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-2 text-slate-400 hover:text-red-500 cursor-pointer"
+                                  title="Remove person"
+                                >
+                                  <FontAwesomeIcon icon={faTimes} className="text-xs" />
+                                </button>
+                              )}
                             </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Collaboration Logo & Publisher Name (Big Logo on Poster) */}
+                      <div className="pt-2 border-t border-amber-200/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-slate-800 uppercase tracking-wide">
+                            Collaboration Logo &amp; Publisher Name
+                          </label>
+                          <span className="text-[10px] text-slate-500">
+                            {personCount === 1 ? "Shown large on right" : "Shown large top-center"}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            name="collaboratorName"
+                            value={article.collaboratorName || ""}
+                            onChange={handleInputChange}
+                            placeholder="Firm / Publisher Name (e.g. Lexlegis.ai)"
+                            className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              name="collaboratorLogo"
+                              value={article.collaboratorLogo || ""}
+                              onChange={handleInputChange}
+                              placeholder="Upload or paste collaboration logo"
+                              className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#B8860B] text-slate-800"
+                            />
+                            <input
+                              type="file"
+                              ref={collabLogoInputRef}
+                              accept="image/*"
+                              onChange={(e) =>
+                                handleUploadField(
+                                  e,
+                                  setUploadingCollabLogo,
+                                  (url) =>
+                                    setArticle((prev) => ({
+                                      ...prev,
+                                      collaboratorLogo: url,
+                                      isCollaboration: true,
+                                    })),
+                                  true
+                                )
+                              }
+                              className="hidden"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => collabLogoInputRef.current?.click()}
+                              disabled={uploadingCollabLogo}
+                              className="px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+                            >
+                              {uploadingCollabLogo ? "..." : "Upload"}
+                            </button>
                           </div>
-                        )}
+                        </div>
                       </div>
                     </div>
                   )}
