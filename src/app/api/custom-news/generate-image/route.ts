@@ -10,6 +10,10 @@ import {
   inferNewsBadgeFromContent,
   type DetectedImageInfo,
 } from "@/lib/newsImageComposer";
+import {
+  cleanCollaboratorLogoBuffer,
+  cleanPersonPhotoBuffer,
+} from "@/lib/imageBackgroundCleaner";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -612,7 +616,7 @@ async function resolveDirectImageAsset(params: {
           );
 
           // Step 1: Resolve optional base photo, collaborator logo, and strict news-specific badge in parallel
-          const [baseImageAsset, collaboratorLogoAsset, badgeLabel] = await Promise.all([
+          const [rawBaseImageAsset, rawCollaboratorLogoAsset, badgeLabel] = await Promise.all([
             baseImage
               ? resolveDirectImageAsset({
                   rawInput: baseImage,
@@ -637,6 +641,27 @@ async function resolveDirectImageAsset(params: {
               skipAiBadge,
               apiKey,
             }),
+          ]);
+
+          // Step 1B: Merge backgrounds seamlessly with poster #FFFFFF canvas (strip studio/box tints
+          // on person photos & logos, and recolor white-on-color logos cleanly to dark #1E1711).
+          const shouldCleanBasePhoto =
+            layoutVariant === "article_spotlight" || layoutVariant === "article_split";
+
+          const [baseImageAsset, collaboratorLogoAsset] = await Promise.all([
+            rawBaseImageAsset && shouldCleanBasePhoto
+              ? cleanPersonPhotoBuffer(
+                  rawBaseImageAsset.buffer,
+                  rawBaseImageAsset.mimeType,
+                  apiKey
+                )
+              : Promise.resolve(rawBaseImageAsset),
+            rawCollaboratorLogoAsset
+              ? cleanCollaboratorLogoBuffer(
+                  rawCollaboratorLogoAsset.buffer,
+                  rawCollaboratorLogoAsset.mimeType
+                )
+              : Promise.resolve(null),
           ]);
 
           const warnings: string[] = [];
