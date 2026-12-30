@@ -1857,8 +1857,9 @@ export async function composeNewsPoster(
 
   /**
    * Article Spotlight Layout (zero article title/body text; keeps caption badge, top-right AMA Connect logo,
-   * large collaborator logo, single photo containing 1..N people, clean sans-serif names directly below each
-   * person above the standard AMA CONNECT bottom bar).
+   * large collaborator logo, single photo containing 1..N people anchored flush against the gold-topped
+   * dark brown `#30261C` bottom strip, and bold white sans-serif person name(s) centered directly inside the
+   * dark brown strip with zero `"AMA CONNECT"` text at the bottom).
    */
   const buildArticleSpotlightElement = (
     useBasePhoto: boolean,
@@ -1873,15 +1874,15 @@ export async function composeNewsPoster(
           ? illustrationInfo
           : { dataUri: FALLBACK_ILLUSTRATION_DATA_URI, width: 400, height: 400 };
 
-    // 1 PERSON: Photo left + bold sans-serif name directly under photo, Big Collaboration Logo centered right,
-    // Caption badge top-left, AMA Connect logo top-right, standard AMA CONNECT strip at bottom.
+    // 1 PERSON: Photo left attached flush onto the dark brown bottom strip, Big Collaboration Logo centered right,
+    // Caption badge top-left, AMA Connect logo top-right, person name inside the dark brown bottom strip.
     if (spotlightCount === 1) {
       const hasSingleName = Boolean(spotlightNames[0]);
       const fittedLeftPhoto = computeFittedDimensions(
         activeMedia.width,
         activeMedia.height,
-        520,
-        hasSingleName ? 476 : 520
+        530,
+        536
       );
 
       return h(
@@ -1910,7 +1911,7 @@ export async function composeNewsPoster(
               gap: 28,
             },
           },
-          // LEFT: Top-left caption badge + Single Person Photo + Sans-serif Name directly below photo
+          // LEFT: Top-left caption badge + Single Person Photo flush to bottom strip
           h(
             "div",
             {
@@ -1952,28 +1953,7 @@ export async function composeNewsPoster(
                 width: fittedLeftPhoto.width,
                 height: fittedLeftPhoto.height,
                 style: { objectFit: "contain" },
-              }),
-              hasSingleName
-                ? h(
-                    "div",
-                    {
-                      style: {
-                        width: Math.max(fittedLeftPhoto.width, 280),
-                        padding: "8px 8px 10px 8px",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 22,
-                        fontWeight: 700,
-                        letterSpacing: "-0.2px",
-                        color: "#1E1711",
-                        textAlign: "center",
-                        fontFamily: sansFontFamily,
-                      },
-                    },
-                    spotlightNames[0]
-                  )
-                : null
+              })
             )
           ),
           // RIGHT: AMA Connect Logo top-right + Big Collaboration Logo centered
@@ -2011,19 +1991,73 @@ export async function composeNewsPoster(
             )
           )
         ),
-        renderBottomBar()
+        // Bottom brown strip with gold top hairline + person name aligned under left photo (zero AMA CONNECT text)
+        h(
+          "div",
+          {
+            style: {
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              flexShrink: 0,
+            },
+          },
+          h("div", {
+            style: {
+              width: "100%",
+              height: 4,
+              background: "linear-gradient(90deg, #C9A227 0%, #E3C15A 55%, #C9A227 100%)",
+              display: "flex",
+            },
+          }),
+          h(
+            "div",
+            {
+              style: {
+                width: "100%",
+                height: 44,
+                backgroundColor: "#30261C",
+                padding: "0 44px 0 36px",
+                display: "flex",
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "flex-start",
+              },
+            },
+            hasSingleName
+              ? h(
+                  "div",
+                  {
+                    style: {
+                      width: 540,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 21,
+                      fontWeight: 700,
+                      letterSpacing: "0.2px",
+                      color: "#FAF6EE",
+                      textAlign: "center",
+                      fontFamily: sansFontFamily,
+                    },
+                  },
+                  spotlightNames[0]
+                )
+              : null
+          )
+        )
       );
     }
 
     // 2+ PERSONS (2, 3, 4, 5+): Top bar (Badge left | Big Collab Logo center | AMA Connect top-right)
-    // + Group Photo + Sans-serif Names matched strictly to photo width directly below each person
-    // + standard AMA CONNECT strip at the very bottom.
+    // + Group Photo flush against bottom gold hairline & dark brown strip
+    // + White sans-serif person names aligned strictly below each person inside the dark brown strip (zero AMA CONNECT text).
     const hasAnyGroupName = spotlightNames.some(Boolean);
     const fittedGroupPhoto = computeFittedDimensions(
       activeMedia.width,
       activeMedia.height,
       1140,
-      hasAnyGroupName ? 434 : 476
+      474
     );
     const groupNameFontSize =
       spotlightCount <= 2
@@ -2032,7 +2066,7 @@ export async function composeNewsPoster(
           ? 18
           : spotlightCount === 4
             ? 15
-            : 13;
+            : 14;
 
     return h(
       "div",
@@ -2125,46 +2159,78 @@ export async function composeNewsPoster(
           width: fittedGroupPhoto.width,
           height: fittedGroupPhoto.height,
           style: { objectFit: "contain" },
+        })
+      ),
+      h(
+        "div",
+        {
+          style: {
+            width: "100%",
+            display: "flex",
+            flexDirection: "column",
+            flexShrink: 0,
+          },
+        },
+        h("div", {
+          style: {
+            width: "100%",
+            height: 4,
+            background: "linear-gradient(90deg, #C9A227 0%, #E3C15A 55%, #C9A227 100%)",
+            display: "flex",
+          },
         }),
-        hasAnyGroupName
-          ? h(
-              "div",
-              {
-                style: {
-                  width: Math.max(fittedGroupPhoto.width, 460),
-                  padding: "8px 0 10px 0",
-                  display: "flex",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                },
-              },
-              spotlightNames.map((pName, idx) =>
-                h(
-                  "div",
-                  {
-                    key: `sp-name-${idx}`,
-                    style: {
-                      flex: 1,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: groupNameFontSize,
-                      fontWeight: 700,
-                      letterSpacing: "-0.2px",
-                      color: "#1E1711",
-                      textAlign: "center",
-                      fontFamily: sansFontFamily,
-                    },
+        h(
+          "div",
+          {
+            style: {
+              width: "100%",
+              height: 44,
+              backgroundColor: "#30261C",
+              padding: "0 24px",
+              display: "flex",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+            },
+          },
+          hasAnyGroupName
+            ? h(
+                "div",
+                {
+                  style: {
+                    width: Math.max(fittedGroupPhoto.width, 460),
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
                   },
-                  pName || ""
+                },
+                spotlightNames.map((pName, idx) =>
+                  h(
+                    "div",
+                    {
+                      key: `sp-name-${idx}`,
+                      style: {
+                        flex: 1,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: groupNameFontSize,
+                        fontWeight: 700,
+                        letterSpacing: "0.1px",
+                        color: "#FAF6EE",
+                        textAlign: "center",
+                        fontFamily: sansFontFamily,
+                      },
+                    },
+                    pName || ""
+                  )
                 )
               )
-            )
-          : null
-      ),
-      renderBottomBar()
+            : null
+        )
+      )
     );
   };
 
