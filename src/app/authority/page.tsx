@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { FileText, Tv, Shield, ArrowUpRight, HelpCircle, Activity, ClipboardList, PenTool } from "lucide-react";
 import dbConnect from "@/lib/dbConnect";
-import { Blog, LawyerInterview, Contact, DraftPayment, CustomNews } from "@/lib/models";
+import { Blog, LawyerInterview, Contact, DraftPayment, Article } from "@/lib/models";
 
 export const dynamic = "force-dynamic";
 
@@ -10,18 +10,18 @@ export default async function AuthorityDashboard() {
   let interviewsCount = 0;
   let contactsCount = 0;
   let draftPaymentsCount = 0;
-  let newsArticlesCount = 0;
+  let articlesCount = 0;
 
   try {
     await dbConnect();
 
     // Fetch counts from database
-    [blogsCount, interviewsCount, contactsCount, draftPaymentsCount, newsArticlesCount] = await Promise.all([
+    [blogsCount, interviewsCount, contactsCount, draftPaymentsCount, articlesCount] = await Promise.all([
       Blog.countDocuments(),
       LawyerInterview.countDocuments(),
       Contact.countDocuments(),
       DraftPayment.countDocuments(),
-      CustomNews.countDocuments({ slug: { $nin: ["", null] } })
+      Article.countDocuments()
     ]);
   } catch (error) {
     if (process.env.MONGODB_URI || process.env.NODE_ENV === "production") {
@@ -44,8 +44,8 @@ export default async function AuthorityDashboard() {
       accentText: "text-blue-600",
     },
     {
-      name: "Manual News Articles",
-      value: newsArticlesCount.toString(),
+      name: "Manual Articles",
+      value: articlesCount.toString(),
       description: "Write manual articles with AI visuals",
       href: "/authority/articles",
       icon: PenTool,

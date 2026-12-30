@@ -1,6 +1,6 @@
 import { MetadataRoute } from "next";
 import dbConnect from "@/lib/dbConnect";
-import { Blog, LawyerInterview, CustomNews } from "@/lib/models";
+import { Blog, LawyerInterview, CustomNews, Article } from "@/lib/models";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = "https://www.amaconnect.in";
@@ -66,6 +66,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     "/pro-bono-free-legal-aid",
     "/blog",
     "/news",
+    "/articles",
     "/interviews",
     "/alternative-legal-careers-india",
     "/transition-litigation-to-corporate-law",
@@ -146,5 +147,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     console.error("[Sitemap Generator] Failed to fetch dynamic custom news:", err);
   }
 
-  return [...staticPages, ...blogPages, ...interviewPages, ...newsPages];
+  // 5. Dynamic Manual Articles from MongoDB
+  let articlePages: any[] = [];
+  try {
+    await dbConnect();
+    const articleItems = await Article.find({ slug: { $nin: ["", null] } }, { slug: 1, publishedAt: 1, createdAt: 1 }).lean();
+    articlePages = articleItems.map((item: any) => ({
+      url: `${baseUrl}/articles/${item.slug}`,
+      lastModified: item.publishedAt ? new Date(item.publishedAt) : (item.createdAt ? new Date(item.createdAt) : currentDate),
+      changeFrequency: "weekly" as const,
+      priority: 0.7,
+    }));
+  } catch (err) {
+    console.error("[Sitemap Generator] Failed to fetch dynamic articles:", err);
+  }
+
+  return [...staticPages, ...blogPages, ...interviewPages, ...newsPages, ...articlePages];
 }

@@ -13,6 +13,7 @@ export default function NewNavbar() {
     { name: "About", href: "/about" },
     { name: "Interviews", href: "/interviews" },
     { name: "News", href: "/news" },
+    { name: "Articles", href: "/articles" },
     { name: "Communities", href: "/communities" },
     { name: "Blogs", href: "/blog" },
     { name: "Legal Q&A", href: "/ask-me-anything" },

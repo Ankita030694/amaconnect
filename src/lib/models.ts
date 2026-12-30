@@ -230,7 +230,32 @@ const CustomNewsSchema = new Schema({
 export const CustomNews = mongoose.models.CustomNews || mongoose.model("CustomNews", CustomNewsSchema);
 
 // -------------------------------------------------------------
-// 10. NEWSLETTER SUBSCRIBERS
+// 10. MANUAL ARTICLES (COMPLETELY SEPARATE FROM CUSTOM NEWS)
+// -------------------------------------------------------------
+const ArticleSchema = new Schema({
+  title: { type: String, required: true },
+  description: { type: String, required: true },
+  slug: { type: String, required: true, unique: true },
+  content: { type: String, required: true },
+  urlToImage: { type: String, required: true },
+  publishedAt: { type: String, required: true },
+  source: { type: String, default: "AMA Connect" },
+  author: { type: String, required: true },
+  personName: { type: String, default: "" },
+  captionType: { type: String, enum: ["ARTICLE", "VIEW POINT"], default: "ARTICLE" },
+  categories: [{ type: String }],
+  isPinned: { type: Boolean, default: false },
+  order: { type: Number, default: 1 },
+  isCollaboration: { type: Boolean, default: false },
+  collaboratorName: { type: String, default: "" },
+  collaboratorLogo: { type: String, default: "" },
+  createdAt: { type: Date, default: Date.now }
+}, { collection: "articles" });
+
+export const Article = mongoose.models.Article || mongoose.model("Article", ArticleSchema);
+
+// -------------------------------------------------------------
+// 11. NEWSLETTER SUBSCRIBERS
 // -------------------------------------------------------------
 const SubscriberSchema = new Schema({
   email: { type: String, required: true, unique: true },

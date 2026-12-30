@@ -36,11 +36,12 @@ interface ManualArticle {
   _id?: string;
   title: string;
   description: string;
-  url: string;
   urlToImage: string;
   publishedAt: string;
   source: string;
   author: string;
+  personName?: string;
+  captionType?: "ARTICLE" | "VIEW POINT";
   categories: string[];
   slug?: string;
   content?: string;
@@ -69,11 +70,12 @@ const AVAILABLE_CATEGORIES = [
 const DEFAULT_ARTICLE: ManualArticle = {
   title: "",
   description: "",
-  url: "",
   urlToImage: "",
   publishedAt: new Date().toISOString(),
   source: "AMA Connect",
   author: "Vanshika Dhiman",
+  personName: "",
+  captionType: "ARTICLE",
   categories: ["All", "Legal Updates"],
   slug: "",
   content: "",
@@ -146,14 +148,10 @@ export default function ManualArticlesDashboard() {
   const fetchArticles = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/custom-news");
-      if (!res.ok) throw new Error("Failed to fetch news articles");
+      const res = await fetch("/api/articles");
+      if (!res.ok) throw new Error("Failed to fetch articles");
       const data: ManualArticle[] = await res.json();
-      // Focus on internal full-length news articles (exclude external link-only items)
-      const internalOnly = Array.isArray(data)
-        ? data.filter((item) => Boolean(item.slug?.trim() || item.content?.trim()))
-        : [];
-      setArticles(internalOnly);
+      setArticles(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("Error fetching manual articles:", err);
     } finally {
@@ -428,16 +426,16 @@ export default function ManualArticlesDashboard() {
     setReferenceLinks([]);
     setBaseImage("");
     setCustomVisualPrompt("");
-    setPosterCaption("ARTICLE");
-    setPosterPersonName(item.author || "");
+    setPosterCaption(item.captionType === "VIEW POINT" ? "VIEW POINT" : "ARTICLE");
+    setPosterPersonName(item.personName || item.author || "");
     setEditorSessionKey((k) => k + 1);
     setShowForm(true);
   };
 
   const handleDeleteArticle = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this news article?")) return;
+    if (!window.confirm("Are you sure you want to delete this article?")) return;
     try {
-      const res = await fetch(`/api/custom-news/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/articles/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Delete failed");
       alert("Article deleted successfully!");
       fetchArticles();
@@ -502,9 +500,10 @@ export default function ManualArticlesDashboard() {
       title: article.title.trim(),
       description: article.description.trim(),
       slug: article.slug?.trim() || generateSlug(article.title),
-      url: "",
       content: finalContent,
       urlToImage: article.urlToImage.trim(),
+      personName: posterPersonName.trim(),
+      captionType: posterCaption,
       categories: normalizedCategories,
       isPinned: Boolean(article.isPinned),
       order: Number(article.order) || 1,
@@ -520,7 +519,7 @@ export default function ManualArticlesDashboard() {
     try {
       setIsSubmitting(true);
       const endpoint =
-        formMode === "add" ? "/api/custom-news" : `/api/custom-news/${article._id}`;
+        formMode === "add" ? "/api/articles" : `/api/articles/${article._id}`;
       const method = formMode === "add" ? "POST" : "PUT";
 
       const res = await fetch(endpoint, {
@@ -542,8 +541,8 @@ export default function ManualArticlesDashboard() {
 
       alert(
         formMode === "add"
-          ? "Manual news article published!"
-          : "Manual news article updated!"
+          ? "Manual article published!"
+          : "Manual article updated!"
       );
       setShowForm(false);
       fetchArticles();
@@ -569,10 +568,10 @@ export default function ManualArticlesDashboard() {
               <div>
                 <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
                   <span className="text-[#B8860B]">✍️</span>
-                  <span>Manual News Articles</span>
+                  <span>Manual Articles</span>
                 </h1>
                 <p className="text-slate-500 text-xs mt-1 font-semibold">
-                  Write and publish 100% human-authored news articles with AI-powered featured &amp; inline image generation.
+                  Write and publish 100% human-authored articles &amp; viewpoints (separate from News) with AI-powered visuals.
                 </p>
               </div>
               <button
@@ -588,7 +587,7 @@ export default function ManualArticlesDashboard() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-3xs">
                 <span className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">
-                  Published News Articles
+                  Published Articles
                 </span>
                 <p className="text-3xl font-black text-[#B8860B] mt-1">{articles.length}</p>
               </div>
@@ -602,10 +601,10 @@ export default function ManualArticlesDashboard() {
               </div>
               <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-3xs">
                 <span className="text-slate-400 text-[10px] font-bold uppercase tracking-wider">
-                  Categorized Dispatches
+                  View Points
                 </span>
                 <p className="text-3xl font-black text-slate-800 mt-1">
-                  {articles.filter((a) => a.categories && a.categories.length > 1).length}
+                  {articles.filter((a) => a.captionType === "VIEW POINT").length}
                 </p>
               </div>
             </div>
@@ -668,7 +667,7 @@ export default function ManualArticlesDashboard() {
                               <span>•</span>
                               <span>By: {item.author}</span>
                               <span>•</span>
-                              <span className="font-mono text-slate-500">/news/{item.slug}</span>
+                              <span className="font-mono text-slate-500">/articles/{item.slug}</span>
                               {item.isPinned && (
                                 <>
                                   <span>•</span>
@@ -695,7 +694,7 @@ export default function ManualArticlesDashboard() {
                             <div className="flex items-center justify-end gap-2">
                               {item.slug && (
                                 <a
-                                  href={`/news/${item.slug}`}
+                                  href={`/articles/${item.slug}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="px-2.5 h-8 rounded-lg hover:bg-amber-50 border border-slate-150 flex items-center justify-center text-slate-500 hover:text-[#B8860B] text-[10px] font-bold transition-colors"
@@ -772,8 +771,8 @@ export default function ManualArticlesDashboard() {
                 <div>
                   <h2 className="text-lg font-black text-slate-900">
                     {formMode === "add"
-                      ? "Write Manual News Article"
-                      : "Edit Manual News Article"}
+                      ? "Write Manual Article"
+                      : "Edit Manual Article"}
                   </h2>
                   <p className="text-[11px] text-slate-500 font-medium">
                     100% manual text authoring • AI image studio enabled for featured &amp; inline visuals
@@ -824,7 +823,7 @@ export default function ManualArticlesDashboard() {
                         Article URL Slug <span className="text-red-500">*</span>
                       </label>
                       <span className="text-[10px] font-mono text-slate-400">
-                        /news/{article.slug || "your-article-slug"}
+                        /articles/{article.slug || "your-article-slug"}
                       </span>
                     </div>
                     <input
@@ -1315,7 +1314,7 @@ export default function ManualArticlesDashboard() {
                         htmlFor="manualIsPinned"
                         className="text-sm font-bold text-slate-700 cursor-pointer"
                       >
-                        Pin to Top of News Feed
+                        Pin to Top of Articles Feed
                       </label>
                     </div>
 
@@ -1379,7 +1378,7 @@ export default function ManualArticlesDashboard() {
                   {isSubmitting
                     ? "Saving..."
                     : formMode === "add"
-                      ? "Publish News Article"
+                      ? "Publish Article"
                       : "Save Article Changes"}
                 </button>
               </div>

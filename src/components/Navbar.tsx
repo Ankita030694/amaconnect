@@ -29,6 +29,7 @@ export default function Navbar() {
     { name: "About", href: "/about" },
     { name: "Interviews", href: "/interviews" },
     { name: "News", href: "/news" },
+    { name: "Articles", href: "/articles" },
     { name: "Communities", href: "/communities" },
     { name: "Blogs", href: "/blog" },
     { name: "Legal Q&A", href: "/ask-me-anything" },
@@ -64,14 +65,17 @@ export default function Navbar() {
               </Link>
             </div>
 
-            <div className="hidden lg:flex items-center gap-5 xl:gap-8">
+            <div className="hidden lg:flex items-center gap-3.5 xl:gap-6">
               {navLinks.map((link) => {
-                const isActive = pathname === link.href;
+                const isActive =
+                  link.href === "/"
+                    ? pathname === "/"
+                    : pathname === link.href || pathname.startsWith(`${link.href}/`);
                 return (
                   <Link
                     key={link.name}
                     href={link.href}
-                    className={`relative font-bold text-[14px] xl:text-[15px] tracking-tight transition-colors py-1.5 px-3.5 block group ${isActive ? "text-[#D4AF37] bg-[#2D2219] shadow-sm rounded-full" : "text-gray-800 hover:text-[#2D2219]"}`}
+                    className={`relative font-bold text-[13px] xl:text-[15px] tracking-tight transition-colors py-1.5 px-3 block whitespace-nowrap group ${isActive ? "text-[#D4AF37] bg-[#2D2219] shadow-sm rounded-full" : "text-gray-800 hover:text-[#2D2219]"}`}
                   >
                     {link.name}
                     {!isActive && (
@@ -130,7 +134,10 @@ export default function Navbar() {
               <div className="lg:hidden w-full overflow-hidden animate-in slide-in-from-top-4 fade-in duration-300 mt-3">
                 <div className="bg-white border border-gray-200 rounded-[16px] shadow-lg p-4 flex flex-col gap-2">
                   {navLinks.map((link) => {
-                    const isActive = pathname === link.href;
+                    const isActive =
+                      link.href === "/"
+                        ? pathname === "/"
+                        : pathname === link.href || pathname.startsWith(`${link.href}/`);
                     return (
                       <Link
                         key={link.name}
