@@ -216,6 +216,291 @@ function cropAndEncodePng(
   };
 }
 
+/** Average colour of the (2r+1)x(2r+1) square around every pixel, as [r, g, b, r, g, b, ...]. */
+function boxBlurRgb(data: Uint8Array, w: number, h: number, r: number): Float32Array {
+  const out = new Float32Array(w * h * 3);
+  const stride = w + 1;
+  const sums = new Uint32Array(stride * (h + 1));
+  for (let c = 0; c < 3; c++) {
+    for (let y = 0; y < h; y++) {
+      let row = 0;
+      for (let x = 0; x < w; x++) {
+        row += data[(y * w + x) * 4 + c];
+        sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r);
+      const y1 = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - r);
+        const x1 = Math.min(w, x + r + 1);
+        const total =
+          sums[y1 * stride + x1] -
+          sums[y0 * stride + x1] -
+          sums[y1 * stride + x0] +
+          sums[y0 * stride + x0];
+        out[(y * w + x) * 3 + c] = total / ((y1 - y0) * (x1 - x0));
+      }
+    }
+  }
+  return out;
+}
+
+/** Grows (value 1) or shrinks (value 0) a mask by `r` pixels in every direction. */
+function spreadMask(mask: Uint8Array, w: number, h: number, r: number, value: 0 | 1): Uint8Array {
+  let src = mask;
+  for (const horizontal of [true, false]) {
+    const out = new Uint8Array(w * h);
+    const lines = horizontal ? h : w;
+    const len = horizontal ? w : h;
+    const step = horizontal ? 1 : w;
+    for (let line = 0; line < lines; line++) {
+      const start = horizontal ? line * w : line;
+      let hits = 0;
+      for (let i = -r; i < len; i++) {
+        if (i + r < len && src[start + (i + r) * step] === value) hits++;
+        if (i - r - 1 >= 0 && src[start + (i - r - 1) * step] === value) hits--;
+        if (i >= 0) out[start + i * step] = hits > 0 ? value : 1 - value;
+      }
+    }
+    src = out;
+  }
+  return src;
+}
+
+/**
+ * Finds white or pale clothes that the background flood removed because they nearly match a
+ * light wall. Returns the pixels to protect, or null when nothing was wrongly removed.
+ *
+ * The real wall is traced again on a smoothed copy with a tight tolerance that follows slow
+ * lighting changes but stops at the faint outline of the clothes, where the colour changes quickly. Whatever the first flood removed
+ * beyond that is protected only if it is a solid patch that is brighter than the wall or tinted
+ * differently. Thin halos and plain wall shadows are still removed as before.
+ */
+function findRemovedPaleClothes(
+  data: Uint8Array,
+  w: number,
+  h: number,
+  removed: Uint8Array,
+  bg: { r: number; g: number; b: number },
+  inset: number,
+  sideLimit: number
+): Uint8Array | null {
+  const WALL_TOLERANCE = 4;
+  const OUTLINE_STEP = 3.5;
+  const OUTLINE_REACH = 4;
+  const total = w * h;
+  let smooth = boxBlurRgb(data, w, h, 2);
+  // Grainy photo: smooth more, or the grain hides the faint outline of the clothes
+  let grain = 0;
+  let sampled = 0;
+  for (let pos = 0; pos < total; pos += 7) {
+    if (!removed[pos] || data[pos * 4 + 3] < 255) continue;
+    grain += Math.abs(data[pos * 4 + 1] - smooth[pos * 3 + 1]);
+    sampled++;
+  }
+  if (sampled > 0 && grain / sampled > 1.6) smooth = boxBlurRgb(data, w, h, 4);
+
+  // 1. Trace the real wall, letting the expected colour drift slowly along the way
+  const wall = new Uint8Array(total);
+  const expected = new Float32Array(total * 3);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  const isOutline = (pos: number) => {
+    const x = pos % w;
+    const y = (pos - x) / w;
+    const left = (pos - Math.min(x, OUTLINE_REACH)) * 3;
+    const right = (pos + Math.min(w - 1 - x, OUTLINE_REACH)) * 3;
+    const up = (pos - Math.min(y, OUTLINE_REACH) * w) * 3;
+    const down = (pos + Math.min(h - 1 - y, OUTLINE_REACH) * w) * 3;
+    const change = (a: number, b: number) =>
+      rgbDist(smooth[a], smooth[a + 1], smooth[a + 2], smooth[b], smooth[b + 1], smooth[b + 2]);
+    return change(left, right) > OUTLINE_STEP || change(up, down) > OUTLINE_STEP;
+  };
+  const visit = (pos: number, r: number, g: number, b: number, tolerance: number) => {
+    if (wall[pos] || !removed[pos]) return;
+    const i = pos * 3;
+    if (rgbDist(smooth[i], smooth[i + 1], smooth[i + 2], r, g, b) > tolerance) return;
+    if (isOutline(pos)) return;
+    wall[pos] = 1;
+    expected[i] = r + (smooth[i] - r) * 0.06;
+    expected[i + 1] = g + (smooth[i + 1] - g) * 0.06;
+    expected[i + 2] = b + (smooth[i + 2] - b) * 0.06;
+    queue[tail++] = pos;
+  };
+  const seedInset = inset + 2;
+  const seed = (x: number, y: number) => {
+    const i = (y * w + x) * 3;
+    // The wall may be lit unevenly along the edges, so each seed starts from its own colour
+    if (rgbDist(smooth[i], smooth[i + 1], smooth[i + 2], bg.r, bg.g, bg.b) <= 14) {
+      visit(y * w + x, smooth[i], smooth[i + 1], smooth[i + 2], 1);
+    }
+  };
+  for (let x = seedInset; x < w - seedInset; x++) seed(x, seedInset);
+  for (let y = seedInset; y < Math.min(sideLimit, Math.floor(h * 0.35)); y++) {
+    seed(seedInset, y);
+    seed(w - 1 - seedInset, y);
+  }
+  while (head < tail) {
+    const pos = queue[head++];
+    const x = pos % w;
+    const i = pos * 3;
+    const r = expected[i];
+    const g = expected[i + 1];
+    const b = expected[i + 2];
+    if (x > 0) visit(pos - 1, r, g, b, WALL_TOLERANCE);
+    if (x + 1 < w) visit(pos + 1, r, g, b, WALL_TOLERANCE);
+    if (pos >= w) visit(pos - w, r, g, b, WALL_TOLERANCE);
+    if (pos + w < total) visit(pos + w, r, g, b, WALL_TOLERANCE);
+  }
+
+  // The trace stops a few pixels short of every outline, so finish the wall up to it
+  let edgeStart = 0;
+  for (let step = 0; step < OUTLINE_REACH + 3; step++) {
+    const edgeEnd = tail;
+    for (let k = edgeStart; k < edgeEnd; k++) {
+      const pos = queue[k];
+      const x = pos % w;
+      const e = pos * 3;
+      for (const next of [
+        x > 0 ? pos - 1 : -1,
+        x + 1 < w ? pos + 1 : -1,
+        pos - w,
+        pos + w < total ? pos + w : -1,
+      ]) {
+        if (next < 0 || wall[next] || !removed[next]) continue;
+        const i = next * 3;
+        const distance = rgbDist(
+          smooth[i],
+          smooth[i + 1],
+          smooth[i + 2],
+          expected[e],
+          expected[e + 1],
+          expected[e + 2]
+        );
+        if (distance > WALL_TOLERANCE) continue;
+        wall[next] = 1;
+        expected[i] = expected[e];
+        expected[i + 1] = expected[e + 1];
+        expected[i + 2] = expected[e + 2];
+        queue[tail++] = next;
+      }
+    }
+    edgeStart = edgeEnd;
+  }
+
+  // 2. Removed, but not wall: keep only solid patches, not thin halos around people
+  const doubtful = new Uint8Array(total);
+  // Same patches without the specks that grain leaves in them, used to judge how solid they are
+  const pale = new Uint8Array(total);
+  for (let y = inset; y < h; y++) {
+    for (let x = inset; x < w - inset; x++) {
+      const pos = y * w + x;
+      if (wall[pos]) continue;
+      if (removed[pos]) doubtful[pos] = 1;
+      const i = pos * 3;
+      if (
+        removed[pos] ||
+        rgbDist(smooth[i], smooth[i + 1], smooth[i + 2], bg.r, bg.g, bg.b) <= 24
+      ) {
+        pale[pos] = 1;
+      }
+    }
+  }
+  const radius = Math.max(3, Math.round(Math.max(w, h) / 230));
+  const solid = spreadMask(spreadMask(pale, w, h, radius, 0), w, h, radius + 2, 1);
+
+  // 3. Protect patches that are brighter than the wall or tinted differently (a shadow is neither)
+  const bgLum = luminance(bg.r, bg.g, bg.b);
+  const isUnlikeWall = (pos: number) => {
+    const i = pos * 3;
+    const lum = luminance(smooth[i], smooth[i + 1], smooth[i + 2]);
+    if (lum > bgLum + 2) return true;
+    // A pure white backdrop has nothing darker of its own: soft shadows were already traced as wall
+    if (bgLum >= 248 && lum < bgLum - 4) return true;
+    const tint = rgbDist(
+      smooth[i] - lum,
+      smooth[i + 1] - lum,
+      smooth[i + 2] - lum,
+      bg.r - bgLum,
+      bg.g - bgLum,
+      bg.b - bgLum
+    );
+    return tint > 2.5;
+  };
+  const minArea = total * 0.001;
+  const seen = new Uint8Array(total);
+  const keep = new Uint8Array(total);
+  let found = false;
+  for (let start = 0; start < total; start++) {
+    if (seen[start] || !doubtful[start] || !solid[start]) continue;
+    head = 0;
+    tail = 0;
+    queue[tail++] = start;
+    seen[start] = 1;
+    let unlike = 0;
+    while (head < tail) {
+      const pos = queue[head++];
+      if (isUnlikeWall(pos)) unlike++;
+      const x = pos % w;
+      for (const next of [
+        x > 0 ? pos - 1 : -1,
+        x + 1 < w ? pos + 1 : -1,
+        pos - w,
+        pos + w < total ? pos + w : -1,
+      ]) {
+        if (next < 0 || seen[next] || !doubtful[next] || !solid[next]) continue;
+        seen[next] = 1;
+        queue[tail++] = next;
+      }
+    }
+    if (tail < minArea || unlike / tail < 0.5) continue;
+    found = true;
+    for (let k = 0; k < tail; k++) keep[queue[k]] = 1;
+  }
+  if (!found) return null;
+
+  // 4. Reach a short way into narrow parts of the same clothes, like collar tips and shoulders
+  let frontier: number[] = [];
+  for (let pos = 0; pos < total; pos++) if (keep[pos]) frontier.push(pos);
+  for (let step = 0; step < radius * 5 && frontier.length > 0; step++) {
+    const nextFrontier: number[] = [];
+    for (const pos of frontier) {
+      const x = pos % w;
+      for (const next of [
+        x > 0 ? pos - 1 : -1,
+        x + 1 < w ? pos + 1 : -1,
+        pos - w,
+        pos + w < total ? pos + w : -1,
+      ]) {
+        if (next < 0 || keep[next] || !doubtful[next]) continue;
+        const i = next * 4;
+        const lum = luminance(data[i], data[i + 1], data[i + 2]);
+        const blueTint = data[i + 2] - lum - (bg.b - bgLum);
+        const redTint = data[i] - lum - (bg.r - bgLum);
+        const darkerThanWhite = bgLum >= 248 && lum < bgLum - 4;
+        if (lum <= bgLum + 2 && !darkerThanWhite && Math.hypot(blueTint, redTint) <= 2) continue;
+        keep[next] = 1;
+        nextFrontier.push(next);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  // 5. Close small notches left between those clothes and the person's neck or arms
+  const person = new Uint8Array(total);
+  for (let pos = 0; pos < total; pos++) person[pos] = keep[pos] || !removed[pos] ? 1 : 0;
+  const notch = radius * 2;
+  const closed = spreadMask(spreadMask(person, w, h, notch, 1), w, h, notch, 0);
+  const nearClothes = spreadMask(keep, w, h, radius * 3, 1);
+  for (let pos = 0; pos < total; pos++) {
+    if (doubtful[pos] && closed[pos] && nearClothes[pos]) keep[pos] = 1;
+  }
+  return keep;
+}
+
 /** True when a cut-out person fills a real part of the photo's left or right edge. */
 function isCutAtSide(
   data: Uint8Array,
@@ -822,75 +1107,90 @@ export async function cleanPersonPhotoBuffer(
       const bgLum = luminance(bgR, bgG, bgB);
       const bgMask = new Uint8Array(w * h);
       const queue = new Int32Array(w * h);
-      let qHead = 0;
-      let qTail = 0;
+      const floodBackground = (protectedPixels: Uint8Array | null) => {
+        bgMask.fill(0);
+        let qHead = 0;
+        let qTail = 0;
 
-      const trySeed = (x: number, y: number) => {
-        const pos = y * w + x;
-        if (bgMask[pos]) return;
-        const idx = pos * 4;
-        if (rgbDist(data[idx], data[idx + 1], data[idx + 2], bgR, bgG, bgB) <= 24) {
-          bgMask[pos] = 1;
-          queue[qTail++] = pos;
+        const trySeed = (x: number, y: number) => {
+          const pos = y * w + x;
+          if (bgMask[pos] || protectedPixels?.[pos]) return;
+          const idx = pos * 4;
+          if (rgbDist(data[idx], data[idx + 1], data[idx + 2], bgR, bgG, bgB) <= 24) {
+            bgMask[pos] = 1;
+            queue[qTail++] = pos;
+          }
+        };
+
+        for (let x = pInset; x < w - pInset; x++) trySeed(x, pInset);
+        for (let y = pInset + 1; y < upperSideLimit; y++) {
+          trySeed(pInset, y);
+          if (w - 1 - pInset > pInset) trySeed(w - 1 - pInset, y);
         }
-      };
 
-      for (let x = pInset; x < w - pInset; x++) trySeed(x, pInset);
-      for (let y = pInset + 1; y < upperSideLimit; y++) {
-        trySeed(pInset, y);
-        if (w - 1 - pInset > pInset) trySeed(w - 1 - pInset, y);
-      }
-
-      // Clear thin 0..pInset screenshot frame edges and tiny top rounded-corner notches
-      if (pInset > 0) {
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            if (x < pInset || x >= w - pInset || y < pInset) {
+        // Clear thin 0..pInset screenshot frame edges and tiny top rounded-corner notches
+        if (pInset > 0) {
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              if (x < pInset || x >= w - pInset || y < pInset) {
+                bgMask[y * w + x] = 1;
+              }
+            }
+          }
+          const cornerSize = Math.min(18, Math.floor(Math.min(w, h) * 0.04));
+          for (let y = 0; y < cornerSize; y++) {
+            for (let x = 0; x < cornerSize - y; x++) {
               bgMask[y * w + x] = 1;
+              bgMask[y * w + (w - 1 - x)] = 1;
             }
           }
         }
-        const cornerSize = Math.min(18, Math.floor(Math.min(w, h) * 0.04));
-        for (let y = 0; y < cornerSize; y++) {
-          for (let x = 0; x < cornerSize - y; x++) {
-            bgMask[y * w + x] = 1;
-            bgMask[y * w + (w - 1 - x)] = 1;
+
+        while (qHead < qTail) {
+          const pos = queue[qHead++];
+          const cx = pos % w;
+          const cy = (pos - cx) / w;
+          const pIdx = pos * 4;
+          const curR = data[pIdx];
+          const curG = data[pIdx + 1];
+          const curB = data[pIdx + 2];
+
+          const neighbors = [
+            cx > 0 ? pos - 1 : -1,
+            cx + 1 < w ? pos + 1 : -1,
+            cy > 0 ? pos - w : -1,
+            cy + 1 < h ? pos + w : -1,
+          ];
+          for (const nPos of neighbors) {
+            if (nPos < 0 || bgMask[nPos] || protectedPixels?.[nPos]) continue;
+            const nIdx = nPos * 4;
+            const nr = data[nIdx];
+            const ng = data[nIdx + 1];
+            const nb = data[nIdx + 2];
+            // White-clothing guard: if studio wall is light-grey (< 246), never flood into brighter white shirts/sweaters
+            if (bgLum < 245 && luminance(nr, ng, nb) > bgLum + 7) continue;
+            const globalD = rgbDist(nr, ng, nb, bgR, bgG, bgB);
+            if (globalD > 24) continue;
+            const stepD = rgbDist(nr, ng, nb, curR, curG, curB);
+            if (globalD <= 13 || stepD <= 13) {
+              bgMask[nPos] = 1;
+              queue[qTail++] = nPos;
+            }
           }
         }
-      }
+      };
 
-      while (qHead < qTail) {
-        const pos = queue[qHead++];
-        const cx = pos % w;
-        const cy = (pos - cx) / w;
-        const pIdx = pos * 4;
-        const curR = data[pIdx];
-        const curG = data[pIdx + 1];
-        const curB = data[pIdx + 2];
-
-        const neighbors = [
-          cx > 0 ? pos - 1 : -1,
-          cx + 1 < w ? pos + 1 : -1,
-          cy > 0 ? pos - w : -1,
-          cy + 1 < h ? pos + w : -1,
-        ];
-        for (const nPos of neighbors) {
-          if (nPos < 0 || bgMask[nPos]) continue;
-          const nIdx = nPos * 4;
-          const nr = data[nIdx];
-          const ng = data[nIdx + 1];
-          const nb = data[nIdx + 2];
-          // White-clothing guard: if studio wall is light-grey (< 246), never flood into brighter white shirts/sweaters
-          if (bgLum < 245 && luminance(nr, ng, nb) > bgLum + 7) continue;
-          const globalD = rgbDist(nr, ng, nb, bgR, bgG, bgB);
-          if (globalD > 24) continue;
-          const stepD = rgbDist(nr, ng, nb, curR, curG, curB);
-          if (globalD <= 13 || stepD <= 13) {
-            bgMask[nPos] = 1;
-            queue[qTail++] = nPos;
-          }
-        }
-      }
+      floodBackground(null);
+      const paleClothes = findRemovedPaleClothes(
+        data,
+        w,
+        h,
+        bgMask,
+        dominant,
+        pInset,
+        upperSideLimit
+      );
+      if (paleClothes) floodBackground(paleClothes);
 
       // Bottom edge: clear a leftover screenshot frame line or rounded corner, but only where there is
       // background right above it, so a person standing there never loses a slice of their clothes
