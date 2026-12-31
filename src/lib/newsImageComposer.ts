@@ -45,6 +45,9 @@ export interface ComposeNewsPosterOptions {
   baseImageMimeType?: string;
   baseImageWidth?: number;
   baseImageHeight?: number;
+  /** The person is cut off by this side of the photo (used by article_spotlight to hide the cut) */
+  baseImageCutLeft?: boolean;
+  baseImageCutRight?: boolean;
   // Mode 3: AI-generated topic visual illustration (text-free, logo-free)
   illustrationBuffer?: Buffer | null;
   illustrationMimeType?: string;
@@ -1874,6 +1877,57 @@ export async function composeNewsPoster(
           ? illustrationInfo
           : { dataUri: FALLBACK_ILLUSTRATION_DATA_URI, width: 400, height: 400 };
 
+    // When people are cut off by the photo's own left/right edge, that straight cut must not
+    // float on the white canvas: run it to the poster's edge, or else fade it out.
+    const usesBasePhoto = useBasePhoto && Boolean(basePhotoInfo);
+    const cutLeft = usesBasePhoto && Boolean(options.baseImageCutLeft);
+    const cutRight = usesBasePhoto && Boolean(options.baseImageCutRight);
+
+    const renderSpotlightPhoto = (
+      size: { width: number; height: number },
+      visibleHeight: number,
+      fadeLeft: boolean,
+      fadeRight: boolean
+    ) => {
+      const fadeWidth = Math.round(size.width * 0.12);
+      const renderFade = (side: "left" | "right") =>
+        h("div", {
+          style: {
+            position: "absolute",
+            top: 0,
+            [side]: 0,
+            width: fadeWidth,
+            height: visibleHeight,
+            background: `linear-gradient(${
+              side === "left" ? "90deg" : "270deg"
+            }, rgba(255,255,255,1) 0%, rgba(255,255,255,0) 100%)`,
+            display: "flex",
+          },
+        });
+      return h(
+        "div",
+        {
+          style: {
+            position: "relative",
+            width: size.width,
+            height: visibleHeight,
+            display: "flex",
+            alignItems: "flex-start",
+            overflow: "hidden",
+            flexShrink: 0,
+          },
+        },
+        h("img", {
+          src: activeMedia.dataUri,
+          width: size.width,
+          height: size.height,
+          style: { objectFit: "contain", flexShrink: 0 },
+        }),
+        fadeLeft ? renderFade("left") : null,
+        fadeRight ? renderFade("right") : null
+      );
+    };
+
     // 1 PERSON: Photo left attached flush onto the dark brown bottom strip, Big Collaboration Logo centered right,
     // Caption badge top-left, AMA Connect logo top-right, person name inside the dark brown bottom strip.
     if (spotlightCount === 1) {
@@ -1948,12 +2002,7 @@ export async function composeNewsPoster(
                   paddingTop: 8,
                 },
               },
-              h("img", {
-                src: activeMedia.dataUri,
-                width: fittedLeftPhoto.width,
-                height: fittedLeftPhoto.height,
-                style: { objectFit: "contain" },
-              })
+              renderSpotlightPhoto(fittedLeftPhoto, fittedLeftPhoto.height, cutLeft, cutRight)
             )
           ),
           // RIGHT: AMA Connect Logo top-right + Big Collaboration Logo centered
@@ -2053,12 +2102,21 @@ export async function composeNewsPoster(
     // + Group Photo flush against bottom gold hairline & dark brown strip
     // + White sans-serif person names aligned strictly below each person inside the dark brown strip (zero AMA CONNECT text).
     const hasAnyGroupName = spotlightNames.some(Boolean);
-    const fittedGroupPhoto = computeFittedDimensions(
-      activeMedia.width,
-      activeMedia.height,
-      1140,
-      474
+    const GROUP_PHOTO_MAX_HEIGHT = 474;
+    const edgeToEdgeHeight = Math.round(
+      (POSTER_WIDTH * activeMedia.height) / Math.max(1, activeMedia.width)
     );
+    // Edge to edge may trim the bottom of the photo (never the heads), but only up to about 30%
+    const isEdgeToEdge =
+      (cutLeft || cutRight) && edgeToEdgeHeight <= GROUP_PHOTO_MAX_HEIGHT * 1.45;
+    const fittedGroupPhoto = isEdgeToEdge
+      ? { width: POSTER_WIDTH, height: edgeToEdgeHeight }
+      : computeFittedDimensions(
+          activeMedia.width,
+          activeMedia.height,
+          1140,
+          GROUP_PHOTO_MAX_HEIGHT
+        );
     const groupNameFontSize =
       spotlightCount <= 2
         ? 20
@@ -2151,15 +2209,15 @@ export async function composeNewsPoster(
             flexDirection: "column",
             alignItems: "center",
             justifyContent: "flex-end",
-            padding: "0 24px",
+            padding: isEdgeToEdge ? "0" : "0 24px",
           },
         },
-        h("img", {
-          src: activeMedia.dataUri,
-          width: fittedGroupPhoto.width,
-          height: fittedGroupPhoto.height,
-          style: { objectFit: "contain" },
-        })
+        renderSpotlightPhoto(
+          fittedGroupPhoto,
+          Math.min(fittedGroupPhoto.height, GROUP_PHOTO_MAX_HEIGHT),
+          cutLeft && !isEdgeToEdge,
+          cutRight && !isEdgeToEdge
+        )
       ),
       h(
         "div",
@@ -2186,7 +2244,7 @@ export async function composeNewsPoster(
               width: "100%",
               height: 44,
               backgroundColor: "#30261C",
-              padding: "0 24px",
+              padding: isEdgeToEdge ? "0" : "0 24px",
               display: "flex",
               flexDirection: "row",
               alignItems: "center",

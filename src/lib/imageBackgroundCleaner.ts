@@ -9,6 +9,9 @@ export interface CleanedImageAsset {
   height: number;
   backgroundRemoved: boolean;
   recoloredDark?: boolean;
+  /** Person photos only: the person runs off this side of the photo, so it ends in a straight cut. */
+  cutLeft?: boolean;
+  cutRight?: boolean;
 }
 
 function rgbDist(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
@@ -160,7 +163,14 @@ function cropAndEncodePng(
   data: Uint8Array,
   w: number,
   h: number,
-  opts: { padTop: number; padSides: number; padBottom: number; keepBottomFlush?: boolean }
+  opts: {
+    padTop: number;
+    padSides: number;
+    padBottom: number;
+    keepBottomFlush?: boolean;
+    flushLeft?: boolean;
+    flushRight?: boolean;
+  }
 ): { buffer: Buffer; width: number; height: number } {
   let minX = w;
   let maxX = -1;
@@ -179,8 +189,8 @@ function cropAndEncodePng(
     }
   }
 
-  const left = maxX >= minX ? Math.max(0, minX - opts.padSides) : 0;
-  const right = maxX >= minX ? Math.min(w - 1, maxX + opts.padSides) : w - 1;
+  const left = maxX >= minX ? Math.max(0, minX - (opts.flushLeft ? 0 : opts.padSides)) : 0;
+  const right = maxX >= minX ? Math.min(w - 1, maxX + (opts.flushRight ? 0 : opts.padSides)) : w - 1;
   const top = maxY >= minY ? Math.max(0, minY - opts.padTop) : 0;
   const bottom =
     maxY >= minY
@@ -204,6 +214,78 @@ function cropAndEncodePng(
     width: cropW,
     height: cropH,
   };
+}
+
+/** True when a cut-out person fills a real part of the photo's left or right edge. */
+function isCutAtSide(
+  data: Uint8Array,
+  w: number,
+  h: number,
+  side: "left" | "right",
+  inset: number
+): boolean {
+  // Look just inside the edge, past any cleared frame and its softened pixel
+  const offset = Math.min(w - 1, inset + 2);
+  const x = side === "left" ? offset : w - 1 - offset;
+  let filled = 0;
+  for (let y = 0; y < h; y++) {
+    if (data[(y * w + x) * 4 + 3] > 128) filled++;
+  }
+  return filled / h >= 0.08;
+}
+
+/** Trims a cut-out person photo, leaving no empty strip on sides where the person is cut off. */
+function finishPersonCutout(
+  data: Uint8Array,
+  w: number,
+  h: number,
+  inset: number
+): CleanedImageAsset {
+  const cutLeft = isCutAtSide(data, w, h, "left", inset);
+  const cutRight = isCutAtSide(data, w, h, "right", inset);
+  const trimmed = cropAndEncodePng(data, w, h, {
+    padTop: 8,
+    padSides: 8,
+    padBottom: 0,
+    keepBottomFlush: true,
+    flushLeft: cutLeft,
+    flushRight: cutRight,
+  });
+  return {
+    buffer: trimmed.buffer,
+    mimeType: "image/png",
+    width: trimmed.width,
+    height: trimmed.height,
+    backgroundRemoved: true,
+    cutLeft,
+    cutRight,
+  };
+}
+
+interface ShapeBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * True when a shape sits on the same line as a neighbouring shape, like the last letter of a word
+ * (or a full stop / ® right beside one), so it is part of the logo and not a stray corner icon.
+ */
+function isPartOfTextLine(shape: ShapeBox, others: ShapeBox[]): boolean {
+  const shapeH = shape.maxY - shape.minY + 1;
+  return others.some((other) => {
+    if (other === shape) return false;
+    const otherH = other.maxY - other.minY + 1;
+    const overlap = Math.min(shape.maxY, other.maxY) - Math.max(shape.minY, other.minY) + 1;
+    if (overlap < shapeH * 0.6) return false;
+    const gap = Math.max(shape.minX - other.maxX, other.minX - shape.maxX);
+    if (gap < -0.35 * shapeH) return false; // one inside the other, not side by side
+    const sizeRatio = shapeH / otherH;
+    const similarHeight = sizeRatio >= 0.7 && sizeRatio <= 1.4;
+    return gap <= otherH * (similarHeight ? 2.2 : 0.35);
+  });
 }
 
 /**
@@ -465,7 +547,10 @@ export async function cleanCollaboratorLogoBuffer(
             comp.minX > w * 0.72 && comp.minY > h * 0.65 && comp.pixels.length <= cornerWidgetThresh;
           const inTopRightCorner =
             comp.minX > w * 0.78 && comp.maxY < h * 0.28 && comp.pixels.length <= cornerWidgetThresh;
-          if (inBottomRightCorner || inTopRightCorner) {
+          if (
+            (inBottomRightCorner || inTopRightCorner) &&
+            !isPartOfTextLine(comp, components)
+          ) {
             for (const p of comp.pixels) {
               data[p * 4 + 3] = 0;
             }
@@ -687,19 +772,7 @@ export async function cleanPersonPhotoBuffer(
     }
 
     if (totalBorder > 0 && transparentBorder / totalBorder >= 0.45) {
-      const trimmed = cropAndEncodePng(data, w, h, {
-        padTop: 8,
-        padSides: 8,
-        padBottom: 0,
-        keepBottomFlush: true,
-      });
-      return {
-        buffer: trimmed.buffer,
-        mimeType: "image/png",
-        width: trimmed.width,
-        height: trimmed.height,
-        backgroundRemoved: true,
-      };
+      return finishPersonCutout(data, w, h, 0);
     }
 
     let dominant = findDominantColor(borderSamples);
@@ -737,19 +810,7 @@ export async function cleanPersonPhotoBuffer(
             }
           }
           if (aiTotal > 0 && aiTrans / aiTotal >= 0.45) {
-            const trimmed = cropAndEncodePng(data, w, h, {
-              padTop: 8,
-              padSides: 8,
-              padBottom: 0,
-              keepBottomFlush: true,
-            });
-            return {
-              buffer: trimmed.buffer,
-              mimeType: "image/png",
-              width: trimmed.width,
-              height: trimmed.height,
-              backgroundRemoved: true,
-            };
+            return finishPersonCutout(data, w, h, 0);
           }
           dominant = findDominantColor(aiSamples);
         }
@@ -794,8 +855,6 @@ export async function cleanPersonPhotoBuffer(
           for (let x = 0; x < cornerSize - y; x++) {
             bgMask[y * w + x] = 1;
             bgMask[y * w + (w - 1 - x)] = 1;
-            bgMask[(h - 1 - y) * w + x] = 1;
-            bgMask[(h - 1 - y) * w + (w - 1 - x)] = 1;
           }
         }
       }
@@ -830,6 +889,20 @@ export async function cleanPersonPhotoBuffer(
             bgMask[nPos] = 1;
             queue[qTail++] = nPos;
           }
+        }
+      }
+
+      // Bottom edge: clear a leftover screenshot frame line or rounded corner, but only where there is
+      // background right above it, so a person standing there never loses a slice of their clothes
+      if (pInset > 0) {
+        const cornerSize = Math.min(18, Math.floor(Math.min(w, h) * 0.04));
+        for (let x = 0; x < w; x++) {
+          const fromSide = Math.min(x, w - 1 - x);
+          const depth = Math.max(pInset + 3, cornerSize - fromSide);
+          const probeX = Math.min(w - 1 - pInset, Math.max(pInset, x));
+          const probeY = h - 1 - depth;
+          if (probeY <= pInset || !bgMask[probeY * w + probeX]) continue;
+          for (let y = probeY; y < h; y++) bgMask[y * w + x] = 1;
         }
       }
 
@@ -873,20 +946,7 @@ export async function cleanPersonPhotoBuffer(
         }
       }
 
-      const trimmed = cropAndEncodePng(data, w, h, {
-        padTop: 8,
-        padSides: 8,
-        padBottom: 0,
-        keepBottomFlush: true,
-      });
-
-      return {
-        buffer: trimmed.buffer,
-        mimeType: "image/png",
-        width: trimmed.width,
-        height: trimmed.height,
-        backgroundRemoved: true,
-      };
+      return finishPersonCutout(data, w, h, pInset);
     }
 
     // Complex non-uniform photo without AI cutout: feather outer 3.5% edges softly

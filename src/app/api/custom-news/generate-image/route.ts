@@ -12,6 +12,7 @@ import {
 import {
   cleanCollaboratorLogoBuffer,
   cleanPersonPhotoBuffer,
+  type CleanedImageAsset,
 } from "@/lib/imageBackgroundCleaner";
 
 export const dynamic = "force-dynamic";
@@ -654,6 +655,11 @@ export async function POST(req: NextRequest) {
         : Promise.resolve(null),
     ]);
 
+    const cutSides =
+      baseImageAsset && "backgroundRemoved" in baseImageAsset
+        ? (baseImageAsset as CleanedImageAsset)
+        : null;
+
     const warnings: string[] = [];
     if (baseImage && !baseImageAsset) {
       warnings.push(
@@ -696,6 +702,8 @@ export async function POST(req: NextRequest) {
       baseImageMimeType: baseImageAsset?.mimeType,
       baseImageWidth: baseImageAsset?.width,
       baseImageHeight: baseImageAsset?.height,
+      baseImageCutLeft: cutSides?.cutLeft,
+      baseImageCutRight: cutSides?.cutRight,
       illustrationBuffer: illustrationResult.asset?.buffer ?? null,
       illustrationMimeType: illustrationResult.asset?.mimeType,
       isCollaboration: effectiveCollaboration,
