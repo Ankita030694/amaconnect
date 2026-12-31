@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
-import dbConnect from "@/lib/dbConnect";
-import { ImageFile } from "@/lib/models";
+import { imageFolderFor, readImage, saveImage } from "@/lib/imageStore";
 import { COMPANY_LINK_RULES } from "@/lib/companyLinks";
 import {
   composeNewsPoster,
@@ -159,7 +158,7 @@ async function fetchImageAssetSafely(
 
 /**
  * Shared image asset resolver supporting:
- * 1) Uploaded MongoDB ImageFile (/api/images/<24-hex-id>)
+ * 1) Previously uploaded image (/api/images/<24-hex-id>)
  * 2) Same-origin public asset path (/...) via HTTP (no fs NFT tracing)
  * 3) Base64 data URI
  * 4) Direct remote HTTP(S) image URL
@@ -174,21 +173,13 @@ async function resolveDirectImageAsset(params: {
   if (!raw) return null;
   const minDim = params.minDim ?? 24;
 
-  // 1. MongoDB stored image (/api/images/<24-hex-id>)
+  // 1. Previously uploaded image (/api/images/<24-hex-id>)
   const apiImgMatch = raw.match(/^\/api\/images\/([a-f0-9]{24})/i);
   if (apiImgMatch) {
     try {
-      await dbConnect();
-      // Do NOT use .lean() here so Mongoose always hydrates `doc.data` as an exact Node Buffer
-      const doc = await ImageFile.findById(apiImgMatch[1]);
-      if (doc && doc.data) {
-        const rawData: any = doc.data;
-        const buf = Buffer.isBuffer(rawData)
-          ? rawData
-          : rawData?.buffer && typeof rawData?.position === "number"
-            ? Buffer.from(rawData.buffer.subarray(0, rawData.position))
-            : Buffer.from(rawData);
-        const asset = await normalizeAssetForOg(buf, minDim);
+      const image = await readImage(apiImgMatch[1]);
+      if (image) {
+        const asset = await normalizeAssetForOg(image.buffer, minDim);
         if (asset) return asset;
       }
     } catch {
@@ -561,18 +552,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await dbConnect();
       const ext = standaloneResult.asset.mimeType === "image/jpeg" ? "jpg" : "png";
-      const savedStandalone = await new ImageFile({
-        filename: `article-ai-${Date.now()}.${ext}`,
+      const standaloneUrl = await saveImage({
+        buffer: standaloneResult.asset.buffer,
         contentType: standaloneResult.asset.mimeType,
-        data: standaloneResult.asset.buffer,
-        created: new Date(),
-      }).save();
+        filename: `article-ai-${Date.now()}.${ext}`,
+        folder: imageFolderFor(req),
+      });
 
       return NextResponse.json({
         success: true,
-        imageUrl: `/api/images/${savedStandalone._id}`,
+        imageUrl: standaloneUrl,
         width: standaloneResult.asset.width,
         height: standaloneResult.asset.height,
         layoutMode: "standalone",
@@ -716,18 +706,17 @@ export async function POST(req: NextRequest) {
       collaboratorLogoHeight: collaboratorLogoAsset?.height,
     });
 
-    // Step 4: Save permanently to MongoDB ImageFile collection
-    await dbConnect();
-    const savedImage = await new ImageFile({
-      filename: `news-poster-${Date.now()}.png`,
+    // Step 4: Save permanently
+    const posterUrl = await saveImage({
+      buffer: poster.buffer,
       contentType: poster.contentType,
-      data: poster.buffer,
-      created: new Date(),
-    }).save();
+      filename: `news-poster-${Date.now()}.png`,
+      folder: imageFolderFor(req),
+    });
 
     return NextResponse.json({
       success: true,
-      imageUrl: `/api/images/${savedImage._id}`,
+      imageUrl: posterUrl,
       width: poster.width,
       height: poster.height,
       layoutMode: poster.layoutMode,
