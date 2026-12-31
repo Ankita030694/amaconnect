@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { moveInlineImages } from "@/lib/imageStore";
 import { revalidatePath } from "next/cache";
 import dbConnect from "@/lib/dbConnect";
 import { LawyerInterview } from "@/lib/models";
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
 
     await dbConnect();
 
-    const body = await request.json();
+    const body = await moveInlineImages(await request.json(), "interviews");
 
     const {
       title,

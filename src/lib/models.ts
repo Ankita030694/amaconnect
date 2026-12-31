@@ -154,7 +154,7 @@ if (mongoose.models.LawyerInterview) {
 export const LawyerInterview = mongoose.model("LawyerInterview", LawyerInterviewSchema);
 
 // -------------------------------------------------------------
-// 7. PUBLIC IMAGE STORAGE (Atlas Binary blobs)
+// 7. LEGACY IMAGE STORAGE (read-only fallback; new images go to Firebase, see lib/imageStore.ts)
 // -------------------------------------------------------------
 const ImageFileSchema = new Schema({
   filename: { type: String, required: true },

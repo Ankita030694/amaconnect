@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { moveInlineImages } from "@/lib/imageStore";
 import dbConnect from "@/lib/dbConnect";
 import { CustomNews } from "@/lib/models";
 import { sanitizeHtml, slugify } from "@/lib/sanitizeHtml";
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
 
     await dbConnect();
 
-    const body = await request.json();
+    const body = await moveInlineImages(await request.json(), "news");
 
     const {
       title,

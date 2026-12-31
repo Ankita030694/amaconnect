@@ -31,6 +31,7 @@
     "@vercel/analytics": "^2.0.1",
     "date-fns": "^4.3.0",
     "firebase": "^12.13.0",
+    "firebase-admin": "^14.7.0",
     "framer-motion": "^12.39.0",
     "jpeg-js": "^0.4.4",
     "lowlight": "^3.3.0",

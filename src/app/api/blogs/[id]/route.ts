@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { moveInlineImages } from "@/lib/imageStore";
 import dbConnect from "../../../../lib/dbConnect";
 import { Blog } from "../../../../lib/models";
 
@@ -39,7 +40,7 @@ export async function PUT(
 
     await dbConnect();
     const { id } = await params;
-    const body = await request.json();
+    const body = await moveInlineImages(await request.json(), "blogs");
 
     
     const blog = await Blog.findById(id);

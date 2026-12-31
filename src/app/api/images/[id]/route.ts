@@ -1,23 +1,20 @@
 import { NextResponse } from "next/server";
-import dbConnect from "@/lib/dbConnect";
-import { ImageFile } from "@/lib/models";
+import { readImage } from "@/lib/imageStore";
 
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await dbConnect();
-    
     // Await params safely for Next.js async parameters
     const resolvedParams = await params;
     const { id } = resolvedParams;
 
-    if (!id || id.length !== 24) {
+    if (!/^[a-f0-9]{24}$/i.test(id || "")) {
       return new Response("Invalid Image Identifier", { status: 400 });
     }
 
-    const image = await ImageFile.findById(id);
+    const image = await readImage(id);
 
     if (!image) {
       return new Response("Image not found", { status: 404 });
@@ -37,12 +34,12 @@ export async function GET(
     const acceptHeader = request.headers.get("accept") || "";
     const supportsWebp = acceptHeader.includes("image/webp");
 
-    let optimizedBuffer: Uint8Array | Buffer = image.data;
-    let contentType: string = image.contentType || "image/png";
+    let optimizedBuffer: Uint8Array | Buffer = image.buffer;
+    let contentType: string = image.contentType;
 
     try {
       const sharp = (await import("sharp")).default;
-      let pipeline = sharp(image.data);
+      let pipeline = sharp(image.buffer);
       const metadata = await pipeline.metadata();
 
       // Resize logic: only resize if requested, or if the original is too large (>1200px)
@@ -76,7 +73,7 @@ export async function GET(
       }
     } catch (sharpError) {
       console.warn("Sharp optimization failed, serving original image:", sharpError);
-      // optimizedBuffer defaults to image.data and contentType defaults to image.contentType
+      // optimizedBuffer defaults to image.buffer and contentType defaults to image.contentType
     }
 
     // Create a standard Response containing the binary buffer
@@ -88,7 +85,7 @@ export async function GET(
       },
     });
   } catch (error: any) {
-    console.error("Error serving image from MongoDB:", error);
+    console.error("Error serving image:", error);
     return new Response("Internal Server Error", { status: 500 });
   }
 }

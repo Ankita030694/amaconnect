@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
-import dbConnect from "@/lib/dbConnect";
-import { ImageFile } from "@/lib/models";
+import { saveImage } from "@/lib/imageStore";
 export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
@@ -20,9 +19,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Helper function to download and save an image to MongoDB ImageFile collection
+  // Helper function to download and save an image to Firebase Storage
   const saveImageToDb = async (imageUrl: string, promptText: string): Promise<string> => {
-    await dbConnect();
     let buffer: Buffer;
     let contentType = "image/png";
 
@@ -75,15 +73,12 @@ export async function POST(req: NextRequest) {
 
     const filename = `ai-generated-${Date.now()}.png`;
 
-    const newImage = new ImageFile({
-      filename,
+    return saveImage({
+      buffer: finalBuffer,
       contentType: finalContentType,
-      data: finalBuffer,
-      created: new Date()
+      filename,
+      folder: "blogs",
     });
-
-    const savedImage = await newImage.save();
-    return `/api/images/${savedImage._id}`;
   };
 
   try {
@@ -148,7 +143,7 @@ export async function POST(req: NextRequest) {
       throw new Error("No image URL or base64 data returned from OpenAI");
     }
 
-    // Save generated OpenAI image permanently to MongoDB
+    // Save generated OpenAI image permanently
     const savedUrl = await saveImageToDb(imageUrl, finalPrompt);
 
     return NextResponse.json({ success: true, imageUrl: savedUrl });
