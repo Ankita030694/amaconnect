@@ -39,7 +39,8 @@ export async function POST(request: Request) {
         }
 
         if (metadata.format === "png") {
-          finalBuffer = await pipeline.png({ quality: 80, compressionLevel: 9, palette: true }).toBuffer();
+          // Lossless: images are shrunk when served, and posters are made from this copy
+          finalBuffer = await pipeline.png({ compressionLevel: 9 }).toBuffer();
           finalContentType = "image/png";
         } else {
           finalBuffer = await pipeline.jpeg({ quality: 80, mozjpeg: true }).toBuffer();

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { moveInlineImages } from "@/lib/imageStore";
+import { revalidateBlog } from "@/lib/revalidateBlog";
 import dbConnect from "../../../lib/dbConnect";
 import { Blog } from "../../../lib/models";
 
@@ -86,6 +87,8 @@ export async function POST(request: Request) {
     });
 
     const savedBlog = await newBlog.save();
+    revalidateBlog(savedBlog.slug);
+
     return NextResponse.json(savedBlog, { status: 201 });
   } catch (error: any) {
     console.error("Error creating blog:", error);

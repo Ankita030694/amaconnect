@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { moveInlineImages } from "@/lib/imageStore";
+import { revalidateBlog } from "@/lib/revalidateBlog";
 import dbConnect from "../../../../lib/dbConnect";
 import { Blog } from "../../../../lib/models";
 
@@ -82,6 +83,7 @@ export async function PUT(
     }
 
     // Update fields
+    const previousSlug = blog.slug;
     blog.title = title.trim();
     blog.subtitle = subtitle ? subtitle.trim() : "";
     blog.image = image;
@@ -98,6 +100,8 @@ export async function PUT(
     blog.author = author || "Anuj Anand Malik";
 
     const updatedBlog = await blog.save();
+    revalidateBlog(previousSlug, updatedBlog.slug);
+
     return NextResponse.json(updatedBlog);
   } catch (error: any) {
     console.error(`Error updating blog:`, error);
@@ -125,6 +129,8 @@ export async function DELETE(
       return NextResponse.json({ error: "Blog not found" }, { status: 404 });
     }
     
+    revalidateBlog(deletedBlog.slug);
+
     return NextResponse.json({ success: true, message: "Blog deleted successfully" });
   } catch (error: any) {
     console.error(`Error deleting blog:`, error);

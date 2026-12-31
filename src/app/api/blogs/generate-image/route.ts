@@ -60,7 +60,8 @@ export async function POST(req: NextRequest) {
         }
 
         if (metadata.format === "png") {
-          finalBuffer = await pipeline.png({ quality: 80, compressionLevel: 9, palette: true }).toBuffer();
+          // Lossless: images are shrunk when served
+          finalBuffer = await pipeline.png({ compressionLevel: 9 }).toBuffer();
           finalContentType = "image/png";
         } else {
           finalBuffer = await pipeline.jpeg({ quality: 80, mozjpeg: true }).toBuffer();

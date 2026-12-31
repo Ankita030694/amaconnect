@@ -8,6 +8,9 @@ import dbConnect from "@/lib/dbConnect";
 import { Blog } from "@/lib/models";
 import { BookOpen, Scale, ShieldCheck, FileCheck2, Landmark, HelpCircle, TriangleAlert, CheckCircle2, GraduationCap, Building2 } from "lucide-react";
 
+// Served from cache; the admin APIs revalidate this path on every save, with a 5-minute fallback.
+export const revalidate = 300;
+
 export const metadata: Metadata = {
   title: "Legal Insights, Articles & Practice Guides",
   description:
@@ -60,6 +63,9 @@ export default async function BlogsPage() {
     initialBlogs = JSON.parse(JSON.stringify(rawBlogs));
   } catch (error) {
     console.error("[BlogsPage] Error fetching blogs server-side:", error);
+    // Throw rather than show an empty list: a failed refresh then keeps serving the last good cached page.
+    // Local dev without MONGODB_URI still renders, with no blogs.
+    if (process.env.MONGODB_URI || process.env.NODE_ENV === "production") throw error;
   }
 
   const jsonLd = {
