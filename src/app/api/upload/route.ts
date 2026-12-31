@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { imageFolderFor, saveImage } from "@/lib/imageStore";
+import dbConnect from "@/lib/dbConnect";
+import { ImageFile } from "@/lib/models";
 
 export async function POST(request: Request) {
   try {
@@ -12,10 +13,13 @@ export async function POST(request: Request) {
 
     const formData = await request.formData();
     const file = formData.get("file") as File;
-    
+
     if (!file) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
     }
+
+    // Connect to MongoDB
+    await dbConnect();
 
     // Read file data as arrayBuffer and convert to binary buffer
     const bytes = await file.arrayBuffer();
@@ -50,20 +54,23 @@ export async function POST(request: Request) {
       console.warn("Could not process uploaded image with sharp, saving raw file:", sharpError);
     }
 
-    const url = await saveImage({
-      buffer: finalBuffer,
-      contentType: finalContentType,
+    // Save image directly to MongoDB Atlas
+    const newImage = new ImageFile({
       filename: file.name || "uploaded-image.png",
-      folder: imageFolderFor(request),
+      contentType: finalContentType,
+      data: finalBuffer,
+      created: new Date()
     });
 
+    const savedImage = await newImage.save();
+
     // Return custom public retrieval endpoint path
-    return NextResponse.json({ 
-      success: true, 
-      url
+    return NextResponse.json({
+      success: true,
+      url: `/api/images/${savedImage._id}`
     });
   } catch (error: any) {
-    console.error("Image upload handler error:", error);
+    console.error("MongoDB binary upload handler error:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
